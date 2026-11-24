@@ -1,10 +1,10 @@
 import type {
   AnswerEvent,
-  ChatEvent,
   ChatRequest,
   DoneEvent,
   ErrorEvent,
   ResultEvent,
+  RetrievalEvent,
   SqlEvent,
 } from "./types";
 
@@ -14,6 +14,7 @@ import type {
  * 这里手动读取 fetch 响应的 ReadableStream 并解析 SSE 格式。
  */
 export interface ChatStreamCallbacks {
+  onRetrieval?: (event: RetrievalEvent) => void;
   onSql?: (event: SqlEvent) => void;
   onResult?: (event: ResultEvent) => void;
   onAnswer?: (event: AnswerEvent) => void;
@@ -57,60 +58,85 @@ export async function sendChatMessage(
     if (done) {
       break;
     }
-    buffer += decoder.decode(value, { stream: true });
-
-    // SSE 事件之间以空行（"\n\n"）分隔
-    let separatorIndex = buffer.indexOf("\n\n");
-    while (separatorIndex !== -1) {
-      const rawEvent = buffer.slice(0, separatorIndex);
-      buffer = buffer.slice(separatorIndex + 2);
-      dispatchRawEvent(rawEvent, callbacks);
-      separatorIndex = buffer.indexOf("\n\n");
-    }
+    buffer = drainEvents(buffer + decoder.decode(value, { stream: true }), callbacks);
   }
 
-  // 处理流结束后缓冲区中残余的最后一条事件（如果没有以空行结尾）
+  // 冲刷解码器里残留的不完整多字节字符，再处理最后一条没有以空行结尾的事件
+  buffer = drainEvents(buffer + decoder.decode(), callbacks);
   if (buffer.trim().length > 0) {
     dispatchRawEvent(buffer, callbacks);
   }
 }
 
-/** 解析单条形如 "data: <json>" 的 SSE 文本块并分发给对应回调 */
+/**
+ * 从缓冲区里切出所有完整的 SSE 事件（以空行分隔）并分发，返回尚未完整的尾巴留给下一次读取。
+ * 统一把 CRLF 换成 LF；对整个缓冲区做替换，这样 "\r" 和 "\n" 被切在两个 chunk 时也能正确合并。
+ */
+function drainEvents(text: string, callbacks: ChatStreamCallbacks): string {
+  let buffer = text.replace(/\r\n/g, "\n");
+  let separatorIndex = buffer.indexOf("\n\n");
+  while (separatorIndex !== -1) {
+    const rawEvent = buffer.slice(0, separatorIndex);
+    buffer = buffer.slice(separatorIndex + 2);
+    dispatchRawEvent(rawEvent, callbacks);
+    separatorIndex = buffer.indexOf("\n\n");
+  }
+  return buffer;
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+/** 解析单条 SSE 文本块（可能包含多行 "data:"）并分发给对应回调，未知或格式不对的事件直接忽略 */
 function dispatchRawEvent(rawEvent: string, callbacks: ChatStreamCallbacks): void {
-  const line = rawEvent
+  // 按 SSE 规范，同一事件的多行 data 用换行拼接，冒号后的单个空格不算内容
+  const dataLines = rawEvent
     .split("\n")
-    .find((part) => part.startsWith("data:"));
-  if (!line) {
+    .filter((part) => part.startsWith("data:"))
+    .map((part) => part.slice("data:".length).replace(/^ /, ""));
+  if (dataLines.length === 0) {
     return;
   }
-  const jsonText = line.slice("data:".length).trim();
+  const jsonText = dataLines.join("\n").trim();
   if (!jsonText) {
     return;
   }
 
-  let event: ChatEvent;
+  let parsed: unknown;
   try {
-    event = JSON.parse(jsonText) as ChatEvent;
+    parsed = JSON.parse(jsonText);
   } catch {
     callbacks.onError?.({ type: "error", message: "无法解析服务端返回的事件数据" });
     return;
   }
+  if (typeof parsed !== "object" || parsed === null) {
+    return;
+  }
 
+  const event = parsed as { type?: unknown } & Record<string, unknown>;
   switch (event.type) {
+    case "retrieval":
+      callbacks.onRetrieval?.({
+        type: "retrieval",
+        tables: isStringArray(event.tables) ? event.tables : [],
+        metrics: isStringArray(event.metrics) ? event.metrics : [],
+      });
+      break;
     case "sql":
-      callbacks.onSql?.(event);
+      callbacks.onSql?.(event as unknown as SqlEvent);
       break;
     case "result":
-      callbacks.onResult?.(event);
+      callbacks.onResult?.(event as unknown as ResultEvent);
       break;
     case "answer":
-      callbacks.onAnswer?.(event);
+      callbacks.onAnswer?.(event as unknown as AnswerEvent);
       break;
     case "error":
-      callbacks.onError?.(event);
+      callbacks.onError?.(event as unknown as ErrorEvent);
       break;
     case "done":
-      callbacks.onDone?.(event);
+      callbacks.onDone?.(event as unknown as DoneEvent);
       break;
     default:
       break;

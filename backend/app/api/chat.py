@@ -1,4 +1,4 @@
-"""对话路由：POST /api/chat，以 SSE 形式依次推送 sql / result / answer / done 事件。
+"""对话路由：POST /api/chat，以 SSE 形式依次推送 retrieval / sql / result / answer / done 事件。
 
 v1 不要求真正的逐 token 流式生成：后端把整条链路跑完后，依次把各事件发出去即可。
 """
@@ -41,13 +41,23 @@ def _sse_event(payload: dict) -> str:
 
 
 async def _event_stream(message: str) -> AsyncIterator[str]:
-    """跑完整条 Agent 链路后，依次产出 sql / result / answer / error / done 事件。"""
+    """跑完整条 Agent 链路后，依次产出 retrieval / sql / result / answer / error / done 事件。"""
     try:
         state = await run_pipeline(message)
     except Exception as exc:  # noqa: BLE001 - 兜底捕获，避免链路外异常导致流中断无提示
         yield _sse_event({"type": "error", "message": f"处理问题时发生意外错误：{exc}"})
         yield _sse_event({"type": "done"})
         return
+
+    tables = state.get("retrieved_tables")
+    if tables is not None:
+        yield _sse_event(
+            {
+                "type": "retrieval",
+                "tables": list(tables),
+                "metrics": list(state.get("retrieved_metrics") or []),
+            }
+        )
 
     sql = state.get("sql")
     if sql:

@@ -14,6 +14,14 @@ export default function MessageBubble({ message }: MessageBubbleProps) {
       <div className="message-bubble__role">{roleLabel}</div>
       <div className="message-bubble__content">{message.content}</div>
 
+      {message.retrieval && message.retrieval.tables.length > 0 && (
+        <div className="message-bubble__retrieval">
+          召回表：{message.retrieval.tables.join("、")}
+          {message.retrieval.metrics.length > 0 &&
+            `  ·  指标：${message.retrieval.metrics.join("、")}`}
+        </div>
+      )}
+
       {message.sql && (
         <div className="message-bubble__sql">
           <div className="message-bubble__sql-label">生成的 SQL</div>

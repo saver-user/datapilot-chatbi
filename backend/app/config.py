@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = ""
 
+    embedding_base_url: str = "http://localhost:11434"
+    embedding_model: str = "bge-m3"
+
+    retrieval_top_k: int = 4
+
     database_url: str = "postgresql://dp_user:dp_pass@localhost:5432/datapilot"
     redis_url: str = "redis://localhost:6379/0"
 
@@ -26,6 +31,10 @@ class Settings(BaseSettings):
     @property
     def schema_description_path(self) -> Path:
         return DATA_DIR / "schema_description.json"
+
+    @property
+    def metrics_path(self) -> Path:
+        return DATA_DIR / "metrics.json"
 
 
 settings = Settings()

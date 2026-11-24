@@ -47,6 +47,11 @@ export default function ChatWindow() {
       await sendChatMessage(
         { message: text, session_id: sessionIdRef.current },
         {
+          onRetrieval: (event) => {
+            updateAssistantMessage(assistantId, {
+              retrieval: { tables: event.tables, metrics: event.metrics },
+            });
+          },
           onSql: (event) => {
             updateAssistantMessage(assistantId, { sql: event.sql });
           },

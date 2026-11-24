@@ -1,0 +1,195 @@
+"""检索用的元数据目录：读取 schema_description.json / metrics.json，生成检索文档、外键图和 prompt 上下文。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from collections import deque
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+# metrics.json 的 SQL 片段里使用的表别名
+METRIC_SQL_ALIASES = {"o": "orders", "oi": "order_items", "rf": "refunds", "inv": "inventory"}
+
+
+@dataclass(frozen=True)
+class Document:
+    doc_id: str
+    doc_type: str  # table | metric
+    name: str
+    content: str
+
+    def content_hash(self, model: str) -> str:
+        return hashlib.sha256(f"{model}\n{self.content}".encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class JoinEdge:
+    table: str
+    column: str
+    ref_table: str
+    ref_column: str
+
+    def condition(self) -> str:
+        return f"{self.table}.{self.column} = {self.ref_table}.{self.ref_column}"
+
+
+@dataclass
+class Catalog:
+    tables: dict[str, dict]
+    metrics: dict[str, dict]
+    edges: list[JoinEdge] = field(default_factory=list)
+
+    @property
+    def table_names(self) -> list[str]:
+        return list(self.tables)
+
+    def documents(self) -> list[Document]:
+        docs = [
+            Document(f"table:{name}", "table", name, _table_doc_text(entry))
+            for name, entry in self.tables.items()
+        ]
+        docs.extend(
+            Document(f"metric:{name}", "metric", name, _metric_doc_text(entry))
+            for name, entry in self.metrics.items()
+        )
+        return docs
+
+    def neighbors(self, table: str) -> list[str]:
+        result = []
+        for edge in self.edges:
+            if edge.table == table:
+                result.append(edge.ref_table)
+            elif edge.ref_table == table:
+                result.append(edge.table)
+        return result
+
+    def edges_within(self, tables: list[str]) -> list[JoinEdge]:
+        selected = set(tables)
+        return [e for e in self.edges if e.table in selected and e.ref_table in selected]
+
+    def shortest_paths(self, source: str, targets: set[str]) -> list[list[str]]:
+        """无向外键图上从 source 到 targets 中任意一张表的所有最短路径（含两端）。"""
+        if source in targets:
+            return [[source]]
+        paths: list[list[str]] = []
+        queue: deque[list[str]] = deque([[source]])
+        best: int | None = None
+        visited_depth = {source: 0}
+        while queue:
+            path = queue.popleft()
+            if best is not None and len(path) >= best:
+                break
+            for nxt in self.neighbors(path[-1]):
+                depth = len(path)
+                if visited_depth.get(nxt, depth) < depth:
+                    continue
+                visited_depth[nxt] = depth
+                new_path = [*path, nxt]
+                if nxt in targets:
+                    best = len(new_path)
+                    paths.append(new_path)
+                elif best is None:
+                    queue.append(new_path)
+        return paths
+
+
+def _table_doc_text(entry: dict) -> str:
+    lines = [f"表 {entry['table']}：{entry.get('description', '')}"]
+    for col in entry.get("columns", []):
+        line = f"字段 {col['name']}：{col.get('description', '')}"
+        if col.get("values"):
+            line += "，取值：" + "、".join(col["values"])
+        if col.get("foreign_key"):
+            line += f"，关联 {col['foreign_key']}"
+        lines.append(line)
+    if entry.get("keywords"):
+        lines.append("相关词：" + "、".join(entry["keywords"]))
+    return "\n".join(lines)
+
+
+def _metric_doc_text(entry: dict) -> str:
+    aliases = "、".join(entry.get("aliases", []))
+    tables = "、".join(entry.get("tables", []))
+    return (
+        f"指标 {entry['name']}（别名：{aliases}）：{entry.get('description', '')}\n"
+        f"涉及表：{tables}"
+    )
+
+
+def _parse_edges(tables: dict[str, dict]) -> list[JoinEdge]:
+    edges = []
+    for name, entry in tables.items():
+        for col in entry.get("columns", []):
+            fk = col.get("foreign_key")
+            if not fk or "." not in fk:
+                continue
+            ref_table, ref_column = fk.split(".", 1)
+            if ref_table in tables:
+                edges.append(JoinEdge(name, col["name"], ref_table, ref_column))
+    return edges
+
+
+def _load_json_list(path: Path) -> list[dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        logger.warning("读取元数据文件失败：%s", path)
+        return []
+    return data if isinstance(data, list) else []
+
+
+def build_catalog(schema_path: Path, metrics_path: Path) -> Catalog:
+    tables = {entry["table"]: entry for entry in _load_json_list(schema_path)}
+    metrics = {entry["name"]: entry for entry in _load_json_list(metrics_path)}
+    return Catalog(tables=tables, metrics=metrics, edges=_parse_edges(tables))
+
+
+@lru_cache(maxsize=1)
+def get_catalog() -> Catalog:
+    return build_catalog(settings.schema_description_path, settings.metrics_path)
+
+
+def _format_table(entry: dict) -> str:
+    lines = [f"### 表 {entry['table']}：{entry.get('description', '')}"]
+    for col in entry.get("columns", []):
+        line = f"- {col['name']} {col.get('type', '')}：{col.get('description', '')}"
+        if col.get("values"):
+            line += "；可选值：" + "、".join(f"'{v}'" for v in col["values"])
+        if col.get("foreign_key"):
+            line += f"；外键 -> {col['foreign_key']}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _format_metric(entry: dict) -> str:
+    aliases = "、".join(entry.get("aliases", []))
+    return (
+        f"- {entry['name']}（别名：{aliases}）：{entry.get('description', '')}\n"
+        f"  SQL：{entry.get('sql', '')}\n"
+        f"  涉及表：{'、'.join(entry.get('tables', []))}"
+    )
+
+
+def build_context(catalog: Catalog, tables: list[str], metrics: list[str]) -> str:
+    """拼出直接放进 SQL 生成 prompt 的 schema 上下文。"""
+    parts = ["## 相关表"]
+    parts.extend(_format_table(catalog.tables[t]) for t in tables if t in catalog.tables)
+
+    edges = catalog.edges_within(tables)
+    if edges:
+        parts.append("## 可用的 JOIN 条件")
+        parts.extend(f"- {e.condition()}" for e in edges)
+
+    metric_entries = [catalog.metrics[m] for m in metrics if m in catalog.metrics]
+    if metric_entries:
+        alias_note = "，".join(f"{a} = {t}" for a, t in METRIC_SQL_ALIASES.items())
+        parts.append(f"## 指标口径（SQL 片段中的表别名：{alias_note}）")
+        parts.extend(_format_metric(m) for m in metric_entries)
+    return "\n\n".join(parts)

@@ -15,7 +15,9 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from collections import defaultdict
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -59,8 +61,10 @@ class EvalCase:
 
     id: str
     question: str
-    expected_sql: str
+    expected_sql: str | None
     requires_llm: bool
+    difficulty: str = ""
+    category: str = ""
 
 
 def load_eval_set(path: Path = EVAL_SET_PATH) -> list[EvalCase]:
@@ -76,11 +80,22 @@ def load_eval_set(path: Path = EVAL_SET_PATH) -> list[EvalCase]:
                 EvalCase(
                     id=obj["id"],
                     question=obj["question"],
-                    expected_sql=obj["expected_sql"],
+                    expected_sql=obj.get("expected_sql"),
                     requires_llm=bool(obj.get("requires_llm", False)),
+                    difficulty=obj.get("difficulty", ""),
+                    category=obj.get("category", ""),
                 )
             )
     return cases
+
+
+def _normalize_value(value: Any) -> Any:
+    # 数值统一成保留 4 位小数的 float，避免 Decimal/float、ROUND 精度不同导致误判
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, (int, float, Decimal)):
+        return round(float(value), 4)
+    return value
 
 
 def run_sql(conn: "psycopg.Connection", sql: str) -> list[tuple]:
@@ -88,10 +103,11 @@ def run_sql(conn: "psycopg.Connection", sql: str) -> list[tuple]:
     with conn.cursor() as cur:
         cur.execute(sql)
         rows = cur.fetchall()
-    return sorted(rows, key=lambda row: tuple(str(v) for v in row))
+    normalized = [tuple(_normalize_value(v) for v in row) for row in rows]
+    return sorted(normalized, key=lambda row: tuple(str(v) for v in row))
 
 
-def call_backend(backend_url: str, question: str, timeout: float = 30.0) -> dict[str, Any]:
+def call_backend(backend_url: str, question: str, timeout: float = 180.0) -> dict[str, Any]:
     """调用后端 POST /api/chat，解析 SSE 事件流。
 
     v1 后端会把整条链路跑完后一次性依次发出 sql / result / answer / done 事件，
@@ -170,20 +186,23 @@ def main() -> int:
             )
 
     try:
-        conn = psycopg.connect(database_url)
+        # autocommit：某条 SQL 报错时不会让后续题目都卡在已中止的事务里
+        conn = psycopg.connect(database_url, autocommit=True)
     except Exception as exc:  # noqa: BLE001 - 对任意连接失败都给出友好提示
         print(f"无法连接数据库 {database_url}：{exc}")
         print('请先执行 docker compose up -d postgres 启动数据库，并确认 .env 中的 DATABASE_URL 正确。')
         return 1
 
-    total = len(cases)
+    sql_cases = [c for c in cases if c.expected_sql]
     sql_ok = 0
     ex_match = 0
     ex_total = 0
+    # (维度, 取值) -> [命中数, 参与比较数]
+    groups: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
 
     with conn:
-        for case in cases:
-            print(f"\n[{case.id}] {case.question}")
+        for case in sql_cases:
+            print(f"\n[{case.id}] ({case.difficulty}/{case.category}) {case.question}")
             try:
                 expected_rows = run_sql(conn, case.expected_sql)
                 sql_ok += 1
@@ -196,6 +215,9 @@ def main() -> int:
                 continue
 
             ex_total += 1
+            keys = [("难度", case.difficulty or "-"), ("类别", case.category or "-")]
+            for key in keys:
+                groups[key][1] += 1
             try:
                 backend_result = call_backend(args.backend_url, case.question)
             except Exception as exc:  # noqa: BLE001
@@ -219,18 +241,23 @@ def main() -> int:
 
             if actual_rows == expected_rows:
                 ex_match += 1
+                for key in keys:
+                    groups[key][0] += 1
                 print("  执行结果一致")
             else:
                 print("  执行结果不一致")
-                print(f"    期望：{expected_rows}")
-                print(f"    实际：{actual_rows}")
+                print(f"    SQL：{backend_sql}")
+                print(f"    期望：{expected_rows[:10]}")
+                print(f"    实际：{actual_rows[:10]}")
 
     print("\n" + "=" * 40)
-    print(f"expected_sql 有效性：{sql_ok}/{total}")
+    print(f"expected_sql 有效性：{sql_ok}/{len(sql_cases)}（另有 {len(cases) - len(sql_cases)} 题只用于检索评测）")
     if args.with_backend:
         if backend_available:
             if ex_total:
                 print(f"执行准确率 EX：{ex_match}/{ex_total} = {ex_match / ex_total:.1%}")
+                for (dim, value), (hit, n) in sorted(groups.items()):
+                    print(f"  {dim} {value}：{hit}/{n} = {hit / n:.1%}")
             else:
                 print("没有可比较的题目")
         else:

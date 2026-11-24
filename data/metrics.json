@@ -1,0 +1,65 @@
+[
+  {
+    "name": "GMV",
+    "aliases": ["GMV", "成交额", "销售额", "营收", "交易额"],
+    "description": "成交总额：未取消订单（含后来退款的订单）的订单金额之和。",
+    "sql": "SUM(o.total_amount) FILTER (WHERE o.status <> 'cancelled')",
+    "tables": ["orders"]
+  },
+  {
+    "name": "订单总额",
+    "aliases": ["订单总额", "订单金额"],
+    "description": "全部订单（不区分状态）的订单金额之和。",
+    "sql": "SUM(o.total_amount)",
+    "tables": ["orders"]
+  },
+  {
+    "name": "净销售额",
+    "aliases": ["净销售额", "净GMV", "实收"],
+    "description": "GMV 减去退款金额。退款按退款对应订单的下单日期归属时间。",
+    "sql": "SUM(o.total_amount) FILTER (WHERE o.status <> 'cancelled') - COALESCE(SUM(rf.refund_amount), 0)",
+    "tables": ["orders", "refunds"]
+  },
+  {
+    "name": "订单量",
+    "aliases": ["订单量", "订单数", "单量"],
+    "description": "未取消订单的数量。",
+    "sql": "COUNT(*) FILTER (WHERE o.status <> 'cancelled')",
+    "tables": ["orders"]
+  },
+  {
+    "name": "客单价",
+    "aliases": ["客单价", "AOV", "平均订单金额"],
+    "description": "GMV 除以订单量。",
+    "sql": "SUM(o.total_amount) FILTER (WHERE o.status <> 'cancelled') / NULLIF(COUNT(*) FILTER (WHERE o.status <> 'cancelled'), 0)",
+    "tables": ["orders"]
+  },
+  {
+    "name": "退款率",
+    "aliases": ["退款率", "退货率"],
+    "description": "退款金额除以 GMV，退款按对应订单的下单日期归属时间。",
+    "sql": "COALESCE(SUM(rf.refund_amount), 0) / NULLIF(SUM(o.total_amount) FILTER (WHERE o.status <> 'cancelled'), 0)",
+    "tables": ["orders", "refunds"]
+  },
+  {
+    "name": "转化率",
+    "aliases": ["转化率", "下单转化率", "购买转化率"],
+    "description": "订单量除以访客数（UV），需按相同的日期、地区、渠道口径分别聚合后再相除，不能把 orders 和 daily_traffic 直接 JOIN 后求和。",
+    "sql": "订单量 / SUM(daily_traffic.visitors)",
+    "tables": ["orders", "daily_traffic"]
+  },
+  {
+    "name": "销量",
+    "aliases": ["销量", "销售件数", "卖了多少件"],
+    "description": "未取消订单中的商品件数之和。",
+    "sql": "SUM(oi.quantity) FILTER (WHERE o.status <> 'cancelled')",
+    "tables": ["order_items", "orders"]
+  },
+  {
+    "name": "缺货天数",
+    "aliases": ["缺货天数", "断货天数", "缺货"],
+    "description": "库存快照中 stock_qty = 0 的天数。",
+    "sql": "COUNT(*) FILTER (WHERE inv.stock_qty = 0)",
+    "tables": ["inventory"]
+  }
+]

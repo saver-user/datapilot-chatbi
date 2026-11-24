@@ -1,22 +1,33 @@
 [
   {
     "table": "regions",
-    "description": "地区表，用于按区域维度分析销售数据，例如 GMV 按地区下钻。",
+    "description": "地区（大区）维度表，用于按区域分析销售、流量、库存，例如 GMV 按地区下钻。",
     "columns": [
       { "name": "id", "type": "SERIAL", "description": "地区 ID，主键" },
-      { "name": "name", "type": "VARCHAR(64)", "description": "地区名称，例如 华东、华南、华北、华西" }
+      { "name": "name", "type": "VARCHAR(64)", "description": "地区名称", "values": ["华东", "华南", "华北", "华西"] }
     ],
-    "keywords": ["地区", "区域", "华东", "华南", "华北", "华西", "大区"]
+    "keywords": ["地区", "区域", "大区", "华东", "华南", "华北", "华西"]
+  },
+  {
+    "table": "channels",
+    "description": "销售渠道维度表，订单和流量都按渠道区分，用于分析各渠道贡献。",
+    "columns": [
+      { "name": "id", "type": "SERIAL", "description": "渠道 ID，主键" },
+      { "name": "name", "type": "VARCHAR(32)", "description": "渠道名称", "values": ["APP", "小程序", "PC官网", "直播"] }
+    ],
+    "keywords": ["渠道", "APP", "小程序", "PC", "官网", "直播", "来源"]
   },
   {
     "table": "users",
-    "description": "用户表，记录注册用户及其归属地区。",
+    "description": "用户表，记录注册用户的归属地区、会员等级与注册日期。",
     "columns": [
       { "name": "id", "type": "SERIAL", "description": "用户 ID，主键" },
       { "name": "name", "type": "VARCHAR(64)", "description": "用户姓名" },
-      { "name": "region_id", "type": "INTEGER", "description": "用户所属地区 ID，外键关联 regions.id" }
+      { "name": "region_id", "type": "INTEGER", "description": "用户所属地区 ID", "foreign_key": "regions.id" },
+      { "name": "member_level", "type": "VARCHAR(16)", "description": "会员等级", "values": ["普通", "银卡", "金卡"] },
+      { "name": "register_date", "type": "DATE", "description": "注册日期" }
     ],
-    "keywords": ["用户", "客户", "会员", "注册用户", "用户数"]
+    "keywords": ["用户", "客户", "会员", "会员等级", "注册", "新用户", "用户数", "金卡", "银卡"]
   },
   {
     "table": "products",
@@ -24,34 +35,87 @@
     "columns": [
       { "name": "id", "type": "SERIAL", "description": "商品 ID，主键" },
       { "name": "name", "type": "VARCHAR(128)", "description": "商品名称" },
-      { "name": "category", "type": "VARCHAR(64)", "description": "商品类目，例如 数码、家居、服饰、食品" },
+      { "name": "category", "type": "VARCHAR(64)", "description": "商品类目（品类）", "values": ["数码", "家居", "服饰", "食品"] },
       { "name": "price", "type": "NUMERIC(12,2)", "description": "商品标准单价（元）" }
     ],
-    "keywords": ["商品", "产品", "品类", "类目", "单价", "价格"]
+    "keywords": ["商品", "产品", "品类", "类目", "单价", "价格", "数码", "家居", "服饰", "食品", "SKU"]
+  },
+  {
+    "table": "promotions",
+    "description": "促销活动表，记录活动类型、折扣力度、生效地区与起止日期；region_id 为空表示全国活动。",
+    "columns": [
+      { "name": "id", "type": "SERIAL", "description": "活动 ID，主键" },
+      { "name": "name", "type": "VARCHAR(64)", "description": "活动名称，例如 中秋满减、国庆秒杀" },
+      { "name": "promo_type", "type": "VARCHAR(16)", "description": "活动类型", "values": ["满减", "折扣", "秒杀"] },
+      { "name": "discount_rate", "type": "NUMERIC(4,2)", "description": "折扣力度，0.85 表示打 85 折" },
+      { "name": "region_id", "type": "INTEGER", "description": "生效地区 ID，为空表示全国", "foreign_key": "regions.id" },
+      { "name": "start_date", "type": "DATE", "description": "活动开始日期（含）" },
+      { "name": "end_date", "type": "DATE", "description": "活动结束日期（含）" }
+    ],
+    "keywords": ["促销", "活动", "优惠", "折扣", "满减", "秒杀", "大促", "营销"]
   },
   {
     "table": "orders",
-    "description": "订单表，记录每笔订单的下单用户、地区、下单日期与订单总额，是 GMV / 销售额 / 订单总额相关问题的主要数据来源。",
+    "description": "订单表，记录每笔订单的用户、地区、渠道、参与的促销活动、下单日期、订单金额与状态，是 GMV、订单量、客单价等指标的主要来源。",
     "columns": [
       { "name": "id", "type": "SERIAL", "description": "订单 ID，主键" },
-      { "name": "user_id", "type": "INTEGER", "description": "下单用户 ID，外键关联 users.id" },
-      { "name": "region_id", "type": "INTEGER", "description": "订单所属地区 ID，外键关联 regions.id" },
+      { "name": "user_id", "type": "INTEGER", "description": "下单用户 ID", "foreign_key": "users.id" },
+      { "name": "region_id", "type": "INTEGER", "description": "订单所属地区 ID（下单时用户所在地区）", "foreign_key": "regions.id" },
+      { "name": "channel_id", "type": "INTEGER", "description": "下单渠道 ID", "foreign_key": "channels.id" },
+      { "name": "promotion_id", "type": "INTEGER", "description": "参与的促销活动 ID，未参与活动为空", "foreign_key": "promotions.id" },
       { "name": "order_date", "type": "DATE", "description": "下单日期" },
-      { "name": "total_amount", "type": "NUMERIC(12,2)", "description": "订单总金额（元），即该订单的 GMV / 销售额" },
-      { "name": "status", "type": "VARCHAR(16)", "description": "订单状态，例如 completed（已完成）、cancelled（已取消）、refunded（已退款）" }
+      { "name": "total_amount", "type": "NUMERIC(12,2)", "description": "订单金额（元），等于该订单所有明细 quantity * unit_price 之和" },
+      { "name": "status", "type": "VARCHAR(16)", "description": "订单状态：completed 已完成，cancelled 已取消，refunded 已退款", "values": ["completed", "cancelled", "refunded"] }
     ],
-    "keywords": ["订单", "GMV", "销售额", "总额", "营收", "下单", "订单总额", "成交额", "下降", "增长", "环比", "同比"]
+    "keywords": ["订单", "GMV", "销售额", "成交额", "营收", "订单总额", "订单量", "下单", "客单价", "取消", "环比", "同比", "下降", "增长", "趋势"]
   },
   {
     "table": "order_items",
-    "description": "订单明细表，记录每笔订单中包含的商品、购买数量与成交单价，用于按商品/品类维度拆解订单。",
+    "description": "订单明细表，记录每笔订单包含的商品、购买数量与成交单价，用于按商品、品类拆解销售额和销量。",
     "columns": [
-      { "name": "id", "type": "SERIAL", "description": "订单明细 ID，主键" },
-      { "name": "order_id", "type": "INTEGER", "description": "所属订单 ID，外键关联 orders.id" },
-      { "name": "product_id", "type": "INTEGER", "description": "商品 ID，外键关联 products.id" },
+      { "name": "id", "type": "SERIAL", "description": "明细 ID，主键" },
+      { "name": "order_id", "type": "INTEGER", "description": "所属订单 ID", "foreign_key": "orders.id" },
+      { "name": "product_id", "type": "INTEGER", "description": "商品 ID", "foreign_key": "products.id" },
       { "name": "quantity", "type": "INTEGER", "description": "购买数量" },
-      { "name": "unit_price", "type": "NUMERIC(12,2)", "description": "该笔明细的成交单价（元），可能与商品标准单价不同（促销折扣等）" }
+      { "name": "unit_price", "type": "NUMERIC(12,2)", "description": "成交单价（元），参与促销时低于标准单价" }
     ],
-    "keywords": ["订单明细", "明细", "销量", "购买数量", "成交单价", "畅销商品", "热销"]
+    "keywords": ["订单明细", "明细", "销量", "购买数量", "件数", "成交单价", "畅销", "热销", "品类销售额"]
+  },
+  {
+    "table": "refunds",
+    "description": "退款表，记录已退款订单的退款日期、退款金额与退款原因。",
+    "columns": [
+      { "name": "id", "type": "SERIAL", "description": "退款 ID，主键" },
+      { "name": "order_id", "type": "INTEGER", "description": "退款对应的订单 ID", "foreign_key": "orders.id" },
+      { "name": "refund_date", "type": "DATE", "description": "退款日期" },
+      { "name": "refund_amount", "type": "NUMERIC(12,2)", "description": "退款金额（元）" },
+      { "name": "reason", "type": "VARCHAR(32)", "description": "退款原因", "values": ["质量问题", "不想要了", "发货慢", "描述不符"] }
+    ],
+    "keywords": ["退款", "退货", "售后", "退款率", "退款金额", "退款原因", "质量问题"]
+  },
+  {
+    "table": "inventory",
+    "description": "库存日快照表，记录每个商品在每个地区仓库每天的库存数量，库存为 0 表示缺货。",
+    "columns": [
+      { "name": "id", "type": "SERIAL", "description": "快照 ID，主键" },
+      { "name": "product_id", "type": "INTEGER", "description": "商品 ID", "foreign_key": "products.id" },
+      { "name": "region_id", "type": "INTEGER", "description": "仓库所在地区 ID", "foreign_key": "regions.id" },
+      { "name": "snapshot_date", "type": "DATE", "description": "快照日期" },
+      { "name": "stock_qty", "type": "INTEGER", "description": "当日库存数量，0 表示缺货" }
+    ],
+    "keywords": ["库存", "缺货", "断货", "仓库", "备货", "库存量", "补货"]
+  },
+  {
+    "table": "daily_traffic",
+    "description": "每日流量表，按日期、地区、渠道记录访客数（UV）与浏览量（PV），用于计算转化率。",
+    "columns": [
+      { "name": "id", "type": "SERIAL", "description": "记录 ID，主键" },
+      { "name": "stat_date", "type": "DATE", "description": "统计日期" },
+      { "name": "region_id", "type": "INTEGER", "description": "地区 ID", "foreign_key": "regions.id" },
+      { "name": "channel_id", "type": "INTEGER", "description": "渠道 ID", "foreign_key": "channels.id" },
+      { "name": "visitors", "type": "INTEGER", "description": "访客数（UV）" },
+      { "name": "page_views", "type": "INTEGER", "description": "浏览量（PV）" }
+    ],
+    "keywords": ["流量", "访客", "UV", "PV", "浏览量", "访问", "转化率", "转化"]
   }
 ]

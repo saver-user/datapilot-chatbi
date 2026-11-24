@@ -57,7 +57,24 @@ python eval/run_eval.py --with-backend
 - `执行准确率 EX`：仅在加 `--with-backend` 且后端可用时计算，含义是
   "后端生成的 SQL 执行结果" 与 "`expected_sql` 执行结果"（忽略行序）完全一致的样例占比。
 
+## Schema 召回评测
+
+`eval_set.jsonl` 每题还带有 `gold_tables`（写对 SQL 至少需要的表）、`difficulty`（easy/medium/hard）、
+`category`（单表查询、多表关联、时间计算、指标口径、子查询/CTE、归因下钻）。`expected_sql` 为 `null`
+的题目（开放式归因问题）只参与召回评测，不参与 EX。
+
+先构建向量索引（需要 Postgres 和 Ollama bge-m3），再对比四种召回模式：
+
+```powershell
+cd backend
+.venv\Scripts\python.exe -m app.retrieval.index_cli
+.venv\Scripts\python.exe ..\eval\eval_retrieval.py --verbose
+```
+
+输出 keyword（第 1 周基线）/ bm25 / vector / hybrid 的 Recall、完全召回率、精确率、平均表数、平均耗时，
+`--verbose` 打印每个模式漏召回的题目。明细 JSON 写到 `eval/results/`（已加入 .gitignore）。
+
 ## 后续计划
 
-当前评测集规模较小（6-8 条），仅覆盖单轮 Text-to-SQL。后续会按 [docs/roadmap.md](../docs/roadmap.md)
+当前评测集 36 题，仅覆盖单轮 Text-to-SQL。后续会按 [docs/roadmap.md](../docs/roadmap.md)
 扩充题量并对齐 BIRD 等公开 Text-to-SQL 评测集的题型分布，同时为归因下钻场景设计多步评测。
