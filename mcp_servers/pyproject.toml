@@ -1,0 +1,18 @@
+[project]
+name = "datapilot-mcp-servers"
+version = "0.1.0"
+description = "DataPilot 的 MCP Server 集合（目前只有数据库连接器）"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.2,<2",
+    "asyncpg>=0.30",
+    "sqlglot>=25.0",
+    "python-dotenv>=1.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["db_connector"]

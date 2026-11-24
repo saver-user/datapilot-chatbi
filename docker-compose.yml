@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: datapilot-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dp_user
+      POSTGRES_PASSWORD: dp_pass
+      POSTGRES_DB: datapilot
+    ports:
+      - "5432:5432"
+    volumes:
+      # 容器启动时会按文件名字母顺序执行 /docker-entrypoint-initdb.d/ 下的 .sql 脚本，
+      # "schema.sql" 字母顺序先于 "seed.sql"，因此建表会先于插入样例数据执行。
+      - ./data/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+      - ./data/seed.sql:/docker-entrypoint-initdb.d/seed.sql
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: datapilot-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
+volumes:
+  postgres_data:

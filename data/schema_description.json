@@ -1,0 +1,57 @@
+[
+  {
+    "table": "regions",
+    "description": "地区表，用于按区域维度分析销售数据，例如 GMV 按地区下钻。",
+    "columns": [
+      { "name": "id", "type": "SERIAL", "description": "地区 ID，主键" },
+      { "name": "name", "type": "VARCHAR(64)", "description": "地区名称，例如 华东、华南、华北、华西" }
+    ],
+    "keywords": ["地区", "区域", "华东", "华南", "华北", "华西", "大区"]
+  },
+  {
+    "table": "users",
+    "description": "用户表，记录注册用户及其归属地区。",
+    "columns": [
+      { "name": "id", "type": "SERIAL", "description": "用户 ID，主键" },
+      { "name": "name", "type": "VARCHAR(64)", "description": "用户姓名" },
+      { "name": "region_id", "type": "INTEGER", "description": "用户所属地区 ID，外键关联 regions.id" }
+    ],
+    "keywords": ["用户", "客户", "会员", "注册用户", "用户数"]
+  },
+  {
+    "table": "products",
+    "description": "商品表，记录商品名称、类目与标准单价。",
+    "columns": [
+      { "name": "id", "type": "SERIAL", "description": "商品 ID，主键" },
+      { "name": "name", "type": "VARCHAR(128)", "description": "商品名称" },
+      { "name": "category", "type": "VARCHAR(64)", "description": "商品类目，例如 数码、家居、服饰、食品" },
+      { "name": "price", "type": "NUMERIC(12,2)", "description": "商品标准单价（元）" }
+    ],
+    "keywords": ["商品", "产品", "品类", "类目", "单价", "价格"]
+  },
+  {
+    "table": "orders",
+    "description": "订单表，记录每笔订单的下单用户、地区、下单日期与订单总额，是 GMV / 销售额 / 订单总额相关问题的主要数据来源。",
+    "columns": [
+      { "name": "id", "type": "SERIAL", "description": "订单 ID，主键" },
+      { "name": "user_id", "type": "INTEGER", "description": "下单用户 ID，外键关联 users.id" },
+      { "name": "region_id", "type": "INTEGER", "description": "订单所属地区 ID，外键关联 regions.id" },
+      { "name": "order_date", "type": "DATE", "description": "下单日期" },
+      { "name": "total_amount", "type": "NUMERIC(12,2)", "description": "订单总金额（元），即该订单的 GMV / 销售额" },
+      { "name": "status", "type": "VARCHAR(16)", "description": "订单状态，例如 completed（已完成）、cancelled（已取消）、refunded（已退款）" }
+    ],
+    "keywords": ["订单", "GMV", "销售额", "总额", "营收", "下单", "订单总额", "成交额", "下降", "增长", "环比", "同比"]
+  },
+  {
+    "table": "order_items",
+    "description": "订单明细表，记录每笔订单中包含的商品、购买数量与成交单价，用于按商品/品类维度拆解订单。",
+    "columns": [
+      { "name": "id", "type": "SERIAL", "description": "订单明细 ID，主键" },
+      { "name": "order_id", "type": "INTEGER", "description": "所属订单 ID，外键关联 orders.id" },
+      { "name": "product_id", "type": "INTEGER", "description": "商品 ID，外键关联 products.id" },
+      { "name": "quantity", "type": "INTEGER", "description": "购买数量" },
+      { "name": "unit_price", "type": "NUMERIC(12,2)", "description": "该笔明细的成交单价（元），可能与商品标准单价不同（促销折扣等）" }
+    ],
+    "keywords": ["订单明细", "明细", "销量", "购买数量", "成交单价", "畅销商品", "热销"]
+  }
+]
