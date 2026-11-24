@@ -15,7 +15,7 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 # metrics.json 的 SQL 片段里使用的表别名
-METRIC_SQL_ALIASES = {"o": "orders", "oi": "order_items", "rf": "refunds", "inv": "inventory"}
+METRIC_SQL_ALIASES = {"o": "orders", "oi": "order_items", "rf": "refunds", "inv": "inventory", "dt": "daily_traffic"}
 
 
 @dataclass(frozen=True)
@@ -170,16 +170,24 @@ def _format_table(entry: dict) -> str:
 
 def _format_metric(entry: dict) -> str:
     aliases = "、".join(entry.get("aliases", []))
-    return (
-        f"- {entry['name']}（别名：{aliases}）：{entry.get('description', '')}\n"
-        f"  SQL：{entry.get('sql', '')}\n"
-        f"  涉及表：{'、'.join(entry.get('tables', []))}"
-    )
+    lines = [
+        f"- {entry['name']}（别名：{aliases}）：{entry.get('description', '')}",
+        f"  SQL：{entry.get('sql', '')}",
+    ]
+    if entry.get("breakdown_sql"):
+        lines.append(f"  按商品/类目拆分时的 SQL：{entry['breakdown_sql']}")
+    lines.append(f"  涉及表：{'、'.join(entry.get('tables', []))}")
+    return "\n".join(lines)
 
 
-def build_context(catalog: Catalog, tables: list[str], metrics: list[str]) -> str:
+def build_context(
+    catalog: Catalog, tables: list[str], metrics: list[str], value_lines: list[str] | None = None
+) -> str:
     """拼出直接放进 SQL 生成 prompt 的 schema 上下文。"""
-    parts = ["## 相关表"]
+    parts = []
+    if value_lines:
+        parts.append("## 问题中提到的取值（过滤时使用这些精确取值）\n" + "\n".join(value_lines))
+    parts.append("## 相关表")
     parts.extend(_format_table(catalog.tables[t]) for t in tables if t in catalog.tables)
 
     edges = catalog.edges_within(tables)

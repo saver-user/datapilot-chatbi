@@ -42,6 +42,20 @@ def test_match_metrics_prefers_longer_alias() -> None:
     assert match_metrics("一共有多少个用户", catalog) == []
 
 
+def test_match_metrics_colloquial_sales_volume() -> None:
+    catalog = get_catalog()
+    assert match_metrics("本周最畅销的商品", catalog) == ["销量"]
+    assert match_metrics("哪个类目卖得最多", catalog) == ["销量"]
+
+
+def test_build_context_shows_breakdown_sql_and_metric_aliases() -> None:
+    catalog = get_catalog()
+    context = build_context(catalog, ["orders", "order_items", "daily_traffic"], ["GMV", "转化率"])
+    assert "按商品/类目拆分时的 SQL：SUM(oi.quantity * oi.unit_price)" in context
+    assert "dt = daily_traffic" in context
+    assert "COUNT(*) FILTER (WHERE o.status <> 'cancelled')::numeric" in context
+
+
 def test_tokenizer_recovers_domain_words_split_by_jieba() -> None:
     tokens = _bm25_index().tokenizer.tokenize("10月各地区的退款率")
     assert "地区" in tokens

@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -57,7 +61,7 @@ def get_database_url() -> str:
 
 @dataclass
 class EvalCase:
-    """一条评测样例：自然语言问题 + 期望的 SQL。"""
+    """一条评测样例：自然语言问题 + 期望的 SQL（alt_expected_sqls 为同样正确的其他结果形态）。"""
 
     id: str
     question: str
@@ -65,6 +69,11 @@ class EvalCase:
     requires_llm: bool
     difficulty: str = ""
     category: str = ""
+    alt_expected_sqls: list[str] = field(default_factory=list)
+
+    @property
+    def reference_sqls(self) -> list[str]:
+        return [s for s in [self.expected_sql, *self.alt_expected_sqls] if s]
 
 
 def load_eval_set(path: Path = EVAL_SET_PATH) -> list[EvalCase]:
@@ -84,6 +93,7 @@ def load_eval_set(path: Path = EVAL_SET_PATH) -> list[EvalCase]:
                     requires_llm=bool(obj.get("requires_llm", False)),
                     difficulty=obj.get("difficulty", ""),
                     category=obj.get("category", ""),
+                    alt_expected_sqls=list(obj.get("alt_expected_sqls") or []),
                 )
             )
     return cases
@@ -98,13 +108,118 @@ def _normalize_value(value: Any) -> Any:
     return value
 
 
-def run_sql(conn: "psycopg.Connection", sql: str) -> list[tuple]:
-    """执行只读 SQL，返回结果行；排序后返回，避免数据库行序差异影响比较结果。"""
+def fetch_rows(conn: "psycopg.Connection", sql: str) -> list[tuple]:
     with conn.cursor() as cur:
         cur.execute(sql)
-        rows = cur.fetchall()
+        return [tuple(row) for row in cur.fetchall()]
+
+
+def strict_rows(rows: list[tuple]) -> list[tuple]:
+    """严格口径：列数、列顺序、取值类型都要一致，数值保留 4 位小数，忽略行序。"""
     normalized = [tuple(_normalize_value(v) for v in row) for row in rows]
     return sorted(normalized, key=lambda row: tuple(str(v) for v in row))
+
+
+def run_sql(conn: "psycopg.Connection", sql: str) -> list[tuple]:
+    """执行只读 SQL，返回严格口径归一化并排序后的结果行。"""
+    return strict_rows(fetch_rows(conn, sql))
+
+
+_ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_ISO_MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
+REL_TOL = 1e-4
+ABS_TOL = 1e-4
+
+
+def canonical_value(value: Any) -> Any:
+    """宽松口径的取值归一化：数值转 float；零点的时间戳转日期；'YYYY-MM-DD' 字符串转日期，'YYYY-MM' 转当月 1 日。"""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float, Decimal)):
+        return float(value)
+    if isinstance(value, datetime):
+        if (value.hour, value.minute, value.second, value.microsecond) == (0, 0, 0, 0):
+            return value.date()
+        return value.replace(tzinfo=None)
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        m = _ISO_DATE_RE.match(text)
+        if m:
+            try:
+                return date(int(m[1]), int(m[2]), int(m[3]))
+            except ValueError:
+                return text
+        m = _ISO_MONTH_RE.match(text)
+        if m and 1 <= int(m[2]) <= 12:
+            return date(int(m[1]), int(m[2]), 1)
+        return text
+    return value
+
+
+def values_equal(a: Any, b: Any) -> bool:
+    if isinstance(a, float) and isinstance(b, float):
+        return math.isclose(a, b, rel_tol=REL_TOL, abs_tol=ABS_TOL)
+    return type(a) is type(b) and a == b
+
+
+def _rows_multiset_equal(expected: list[tuple], actual: list[tuple]) -> bool:
+    if len(expected) != len(actual):
+        return False
+    unused = list(range(len(actual)))
+    for row in expected:
+        for pos, idx in enumerate(unused):
+            other = actual[idx]
+            if all(values_equal(x, y) for x, y in zip(row, other)):
+                del unused[pos]
+                break
+        else:
+            return False
+    return True
+
+
+def results_match(expected_rows: list[tuple], actual_rows: list[tuple]) -> bool:
+    """宽松口径：行数相同，且期望结果的每一列都能一一对应到实际结果中不同的某一列，
+    按这个对应关系投影后两边的行（多重集合，忽略行序）逐值相等。
+
+    实际结果允许多出列（例如多带了 ID 或名称列），不允许多出或缺少行；
+    数值按相对/绝对误差 1e-4 比较（兼容 ROUND 到 2 位与不取整），日期与 'YYYY-MM-DD' / 'YYYY-MM' 字符串视为同一取值。
+    """
+    if len(expected_rows) != len(actual_rows):
+        return False
+    if not expected_rows:
+        return True
+    exp = [tuple(canonical_value(v) for v in row) for row in expected_rows]
+    act = [tuple(canonical_value(v) for v in row) for row in actual_rows]
+    n_exp, n_act = len(exp[0]), len(act[0])
+    if n_exp > n_act:
+        return False
+
+    exp_cols = [[row[j] for row in exp] for j in range(n_exp)]
+    act_cols = [[row[c] for row in act] for c in range(n_act)]
+    candidates = [
+        [c for c in range(n_act) if _rows_multiset_equal([(v,) for v in exp_cols[j]], [(v,) for v in act_cols[c]])]
+        for j in range(n_exp)
+    ]
+    if any(not cands for cands in candidates):
+        return False
+
+    def assign(j: int, used: tuple[int, ...]) -> bool:
+        if j == n_exp:
+            projected = [tuple(row[c] for c in used) for row in act]
+            return _rows_multiset_equal(exp, projected)
+        return any(assign(j + 1, (*used, c)) for c in candidates[j] if c not in used)
+
+    return assign(0, ())
+
+
+def compare_to_references(references: list[list[tuple]], actual: list[tuple]) -> tuple[bool, bool]:
+    """返回 (严格口径是否一致, 宽松口径是否一致)，与任意一个参考答案一致即算一致。"""
+    actual_strict = strict_rows(actual)
+    strict = any(strict_rows(ref) == actual_strict for ref in references)
+    lenient = strict or any(results_match(ref, actual) for ref in references)
+    return strict, lenient
 
 
 def call_backend(backend_url: str, question: str, timeout: float = 180.0) -> dict[str, Any]:
@@ -131,7 +246,10 @@ def call_backend(backend_url: str, question: str, timeout: float = 180.0) -> dic
             continue
         event = json.loads(data_str)
         event_type = event.get("type")
-        if event_type == "sql":
+        if event_type == "retrieval":
+            result["tables"] = event.get("tables")
+            result["metrics"] = event.get("metrics")
+        elif event_type == "sql":
             result["sql"] = event.get("sql")
         elif event_type == "result":
             result["columns"] = event.get("columns")
@@ -165,13 +283,16 @@ def main() -> int:
         default=os.environ.get("NEXT_PUBLIC_BACKEND_URL", DEFAULT_BACKEND_URL),
         help="后端服务地址，默认读取环境变量 NEXT_PUBLIC_BACKEND_URL，否则为 http://localhost:8000",
     )
+    parser.add_argument("--timeout", type=float, default=300.0, help="单题请求后端的超时秒数")
+    parser.add_argument("--output", type=Path, default=None, help="把每题明细（SQL、耗时、比较结果）写成 JSON")
+    parser.add_argument("--eval-set", type=Path, default=EVAL_SET_PATH, help="评测集 jsonl 路径，默认 eval/eval_set.jsonl")
     args = parser.parse_args()
 
     if psycopg is None:
         print('未安装 psycopg，请先执行：pip install "psycopg[binary,pool]"')
         return 1
 
-    cases = load_eval_set()
+    cases = load_eval_set(args.eval_set)
     database_url = get_database_url()
 
     backend_available = False
@@ -195,18 +316,21 @@ def main() -> int:
 
     sql_cases = [c for c in cases if c.expected_sql]
     sql_ok = 0
+    ex_strict = 0
     ex_match = 0
     ex_total = 0
-    # (维度, 取值) -> [命中数, 参与比较数]
-    groups: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+    # (维度, 取值) -> [宽松口径命中数, 严格口径命中数, 参与比较数]
+    groups: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0])
+    records: list[dict[str, Any]] = []
 
     with conn:
         for case in sql_cases:
             print(f"\n[{case.id}] ({case.difficulty}/{case.category}) {case.question}")
             try:
-                expected_rows = run_sql(conn, case.expected_sql)
+                references = [fetch_rows(conn, sql) for sql in case.reference_sqls]
                 sql_ok += 1
-                print(f"  期望 SQL 执行成功，返回 {len(expected_rows)} 行")
+                shapes = "、".join(str(len(r)) for r in references)
+                print(f"  期望 SQL 执行成功，返回 {shapes} 行（共 {len(references)} 个参考答案）")
             except Exception as exc:  # noqa: BLE001
                 print(f"  期望 SQL 执行失败：{exc}")
                 continue
@@ -217,15 +341,30 @@ def main() -> int:
             ex_total += 1
             keys = [("难度", case.difficulty or "-"), ("类别", case.category or "-")]
             for key in keys:
-                groups[key][1] += 1
+                groups[key][2] += 1
+            record: dict[str, Any] = {"id": case.id, "question": case.question, "strict": False, "match": False}
+            records.append(record)
+            start = time.perf_counter()
             try:
-                backend_result = call_backend(args.backend_url, case.question)
+                backend_result = call_backend(args.backend_url, case.question, timeout=args.timeout)
             except Exception as exc:  # noqa: BLE001
                 print(f"  调用 backend 失败：{exc}")
+                record["error"] = f"调用 backend 失败：{exc}"
                 continue
+            finally:
+                record["elapsed_s"] = round(time.perf_counter() - start, 2)
+            record.update(
+                {
+                    "tables": backend_result.get("tables"),
+                    "metrics": backend_result.get("metrics"),
+                    "sql": backend_result.get("sql"),
+                    "answer": backend_result.get("answer"),
+                }
+            )
 
             if backend_result.get("error"):
                 print(f"  backend 返回错误：{backend_result['error']}")
+                record["error"] = backend_result["error"]
                 continue
 
             backend_sql = backend_result.get("sql")
@@ -234,21 +373,26 @@ def main() -> int:
                 continue
 
             try:
-                actual_rows = run_sql(conn, backend_sql)
+                actual_rows = fetch_rows(conn, backend_sql)
             except Exception as exc:  # noqa: BLE001
                 print(f"  backend 返回的 SQL 执行失败：{exc}")
+                record["error"] = f"SQL 执行失败：{exc}"
                 continue
 
-            if actual_rows == expected_rows:
-                ex_match += 1
-                for key in keys:
-                    groups[key][0] += 1
-                print("  执行结果一致")
+            strict, lenient = compare_to_references(references, actual_rows)
+            record.update({"strict": strict, "match": lenient, "actual_rows": [list(r) for r in actual_rows[:10]]})
+            ex_strict += strict
+            ex_match += lenient
+            for key in keys:
+                groups[key][0] += lenient
+                groups[key][1] += strict
+            if lenient:
+                print("  执行结果一致" + ("" if strict else "（宽松口径）"))
             else:
                 print("  执行结果不一致")
                 print(f"    SQL：{backend_sql}")
-                print(f"    期望：{expected_rows[:10]}")
-                print(f"    实际：{actual_rows[:10]}")
+                print(f"    期望：{strict_rows(references[0])[:10]}")
+                print(f"    实际：{strict_rows(actual_rows)[:10]}")
 
     print("\n" + "=" * 40)
     print(f"expected_sql 有效性：{sql_ok}/{len(sql_cases)}（另有 {len(cases) - len(sql_cases)} 题只用于检索评测）")
@@ -256,14 +400,22 @@ def main() -> int:
         if backend_available:
             if ex_total:
                 print(f"执行准确率 EX：{ex_match}/{ex_total} = {ex_match / ex_total:.1%}")
-                for (dim, value), (hit, n) in sorted(groups.items()):
-                    print(f"  {dim} {value}：{hit}/{n} = {hit / n:.1%}")
+                print(f"严格口径 EX（列完全一致）：{ex_strict}/{ex_total} = {ex_strict / ex_total:.1%}")
+                for (dim, value), (hit, strict_hit, n) in sorted(groups.items()):
+                    print(f"  {dim} {value}：{hit}/{n} = {hit / n:.1%}（严格 {strict_hit}/{n}）")
             else:
                 print("没有可比较的题目")
         else:
             print("backend 未启动，未计算执行准确率 EX")
+
+    if args.output and records:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        summary = {"backend_url": args.backend_url, "ex": ex_match, "ex_strict": ex_strict, "n": ex_total, "records": records}
+        args.output.write_text(json.dumps(summary, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        print(f"\n明细已保存到 {args.output}")
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
+

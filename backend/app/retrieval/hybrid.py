@@ -19,6 +19,7 @@ from app.retrieval import vector_store
 from app.retrieval.bm25 import BM25Index, Tokenizer, build_vocabulary
 from app.retrieval.catalog import Catalog, build_context, get_catalog
 from app.retrieval.embedding import embed_query
+from app.retrieval.value_linking import ValueLink, get_value_index
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,8 @@ class RetrievalResult:
     scores: dict[str, float] = field(default_factory=dict)
     # 实际生效的模式（向量不可用时 hybrid/vector 会退化），评测与调试用
     mode: str = "hybrid"
+    # 值链接命中的取值说明（只在 hybrid 模式下计算）
+    values: list[str] = field(default_factory=list)
 
 
 class VectorUnavailable(RuntimeError):
@@ -202,6 +205,14 @@ async def retrieve(question: str, *, mode: str = "hybrid", top_k: int | None = N
             if t in catalog.tables and t not in metric_tables:
                 metric_tables.append(t)
 
+    links = await _value_links(question, catalog)
+    value_tables: list[str] = []
+    for link in links:
+        for ref in link.refs:
+            if ref.table in catalog.tables and ref.table not in value_tables:
+                value_tables.append(ref.table)
+
+    # 值链接命中的表只补进结果，不参与 RRF 排名，避免挤掉其他召回的表
     rankings = [[t for t, _ in bm25_ranked[:top_k]], [t for t, _ in vector_ranked[:top_k]], metric_tables]
     fused = rrf_fuse([r for r in rankings if r])
     if not fused:
@@ -209,21 +220,36 @@ async def retrieve(question: str, *, mode: str = "hybrid", top_k: int | None = N
 
     ordered = sorted(fused, key=lambda t: fused[t], reverse=True)
     tables = ordered[:top_k]
-    tables.extend(t for t in metric_tables if t not in tables)
+    tables.extend(t for t in [*metric_tables, *value_tables] if t not in tables)
     tables = complete_join_paths(catalog, tables, fused)
     scores = {t: round(fused.get(t, 0.0), 6) for t in tables}
-    return _result(catalog, tables, metrics, scores, effective_mode)
+    return _result(catalog, tables, metrics, scores, effective_mode, links)
+
+
+async def _value_links(question: str, catalog: Catalog) -> list[ValueLink]:
+    index = await get_value_index(catalog)
+    if index is None:
+        return []
+    tokenizer = _bm25_index().tokenizer
+    return index.link(question, tokenizer.tokenize(question), skip_words=build_vocabulary(catalog))
 
 
 def _result(
-    catalog: Catalog, tables: list[str], metrics: list[str], scores: dict[str, float], mode: str
+    catalog: Catalog,
+    tables: list[str],
+    metrics: list[str],
+    scores: dict[str, float],
+    mode: str,
+    links: list[ValueLink] | None = None,
 ) -> RetrievalResult:
+    value_lines = [link.describe() for link in links or []]
     return RetrievalResult(
         tables=tables,
         metrics=metrics,
-        context=build_context(catalog, tables, metrics),
+        context=build_context(catalog, tables, metrics, value_lines),
         scores=scores,
         mode=mode,
+        values=value_lines,
     )
 
 

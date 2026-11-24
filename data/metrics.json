@@ -2,8 +2,9 @@
   {
     "name": "GMV",
     "aliases": ["GMV", "成交额", "销售额", "营收", "交易额"],
-    "description": "成交总额：未取消订单（含后来退款的订单）的订单金额之和。",
+    "description": "成交总额：未取消订单（含后来退款的订单）的订单金额之和。按商品、类目拆分时订单金额无法拆到商品，改用明细金额 quantity * unit_price 求和（同一订单的明细金额之和等于 total_amount）。",
     "sql": "SUM(o.total_amount) FILTER (WHERE o.status <> 'cancelled')",
+    "breakdown_sql": "SUM(oi.quantity * oi.unit_price) FILTER (WHERE o.status <> 'cancelled')（order_items 关联 orders，按 products 的商品或类目分组）",
     "tables": ["orders"]
   },
   {
@@ -44,14 +45,14 @@
   {
     "name": "转化率",
     "aliases": ["转化率", "下单转化率", "购买转化率"],
-    "description": "订单量除以访客数（UV），需按相同的日期、地区、渠道口径分别聚合后再相除，不能把 orders 和 daily_traffic 直接 JOIN 后求和。",
-    "sql": "订单量 / SUM(daily_traffic.visitors)",
+    "description": "订单量（未取消订单数）除以访客数（UV）。orders 和 daily_traffic 要按相同的日期、地区、渠道口径分别在子查询里聚合后再关联相除，不能直接 JOIN 后求和。",
+    "sql": "COUNT(*) FILTER (WHERE o.status <> 'cancelled')::numeric / NULLIF(SUM(dt.visitors), 0)（分子、分母分别在子查询中聚合后再关联相除）",
     "tables": ["orders", "daily_traffic"]
   },
   {
     "name": "销量",
-    "aliases": ["销量", "销售件数", "卖了多少件"],
-    "description": "未取消订单中的商品件数之和。",
+    "aliases": ["销量", "销售件数", "卖了多少件", "售出件数", "卖得最好", "卖得最多", "最畅销", "畅销", "热销"],
+    "description": "未取消订单中的商品件数之和。问商品卖得好坏、畅销排行时默认按销量排序。",
     "sql": "SUM(oi.quantity) FILTER (WHERE o.status <> 'cancelled')",
     "tables": ["order_items", "orders"]
   },

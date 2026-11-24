@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     embedding_model: str = "bge-m3"
 
     retrieval_top_k: int = 4
+    value_linking_enabled: bool = True
 
     database_url: str = "postgresql://dp_user:dp_pass@localhost:5432/datapilot"
     redis_url: str = "redis://localhost:6379/0"

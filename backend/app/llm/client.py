@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 # 业务时间基准，后续切换为 date.today() 只需改这里
 TODAY = date(2026, 11, 24)
 
-DEFAULT_MODEL = "deepseek-chat"
+DEFAULT_MODEL = "deepseek-flash"
 LLM_TIMEOUT_SECONDS = 60.0
 SUMMARY_MAX_ROWS = 20
 
@@ -97,8 +97,12 @@ def build_sql_system_prompt(today: date = TODAY) -> str:
 4. 时间语义：相对时间要换算成具体日期，日期范围一律写成左闭右开，例如 order_date >= '2026-10-01' AND order_date < '2026-11-01'。参考：
 {build_time_context(today)}
 5. 环比、同比等对比类问题，用 CTE 分别计算各期再关联，或用 FILTER 子句在一次聚合里算出各期。
-6. 结果列使用有意义的英文别名（如 region_name、gmv、order_count），比率类结果保留合理精度。
-7. 维度展示用名称而不是 ID（例如通过 regions 表取地区名）。"""
+6. 结果列使用有意义的英文别名（如 region_name、gmv、order_count），比率类结果用 ROUND(...::numeric, 4) 保留 4 位小数，金额不要取整。
+7. 维度展示用名称而不是 ID（例如通过 regions 表取地区名）；只输出回答问题所需的维度列和指标列，不要额外输出 ID 列或问题没问到的中间计数。
+8. 指标口径里引用了其他指标时（例如转化率的分子是订单量），被引用的指标也要按它自己的口径计算，例如订单量要排除已取消订单。
+9. 统计粒度：订单表的金额（total_amount）是订单级的，和订单明细 JOIN 后会按明细行重复。按商品、类目拆分金额时用明细金额 quantity * unit_price；同时需要订单级和明细级指标，或要合并订单、流量、库存等不同事实表的数据时，先在各自的子查询里按相同维度聚合，再 JOIN 子查询。
+10. 「Schema 上下文」给出了问题中提到的具体取值（如商品名、活动名）对应的表和列时，用这些精确取值过滤，不要遗漏这个条件；标为"可能对应"的取值要结合问题判断是否采用。
+11. 取前 N 名、最高、最多这类问题，按指标降序排序后用 FETCH FIRST N ROWS WITH TIES，保留与第 N 名并列的记录；问"最多的是哪些"时返回所有并列第一的记录。"""
 
 
 def _build_sql_messages(

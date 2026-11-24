@@ -117,7 +117,7 @@ async def test_generate_sql_prompt_contains_schema_and_rules(with_llm_key: None)
     assert init_kwargs["api_key"] == "test-key"
 
     create_kwargs = fake_cls.return_value.chat.completions.create.await_args.kwargs
-    assert create_kwargs["model"] == "deepseek-chat"
+    assert create_kwargs["model"] == "deepseek-flash"
     assert create_kwargs["temperature"] == 0
 
     messages = _sent_messages(fake_cls)
@@ -128,6 +128,8 @@ async def test_generate_sql_prompt_contains_schema_and_rules(with_llm_key: None)
     assert "左闭右开" in system
     assert "[2026-10-01, 2026-11-01)" in system
     assert "指标口径" in system
+    assert "quantity * unit_price" in system
+    assert "WITH TIES" in system
     assert "CTX_MARKER" in messages[1]["content"]
     assert "上月各地区 GMV" in messages[1]["content"]
     fake_cls.return_value.close.assert_awaited_once()
