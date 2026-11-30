@@ -54,16 +54,37 @@ class ValueIndex:
     def __init__(self, refs: list[ValueRef]) -> None:
         self.refs = [r for r in refs if len(r.value.strip()) >= MIN_VALUE_LENGTH]
 
-    def link(self, question: str, tokens: list[str] | None = None, *, skip_words: set[str] | None = None) -> list[ValueLink]:
-        """先找问题里原样出现的取值（较短的取值被更长的取值覆盖时丢弃），
+    def link(
+        self,
+        question: str,
+        tokens: list[str] | None = None,
+        *,
+        skip_words: set[str] | None = None,
+        protected_phrases: frozenset[str] | None = None,
+    ) -> list[ValueLink]:
+        """先找问题里原样出现的取值（较短的取值被更长的取值或业务词组覆盖时丢弃），
         再用剩余的分词结果去做"包含于取值"的模糊匹配（如「耳机」可能对应「降噪蓝牙耳机」）。"""
         lowered = question.lower()
+        phrase_spans: list[tuple[int, int]] = []
+        for phrase in protected_phrases or ():
+            if not phrase:
+                continue
+            start = lowered.find(phrase)
+            while start != -1:
+                phrase_spans.append((start, start + len(phrase)))
+                start = lowered.find(phrase, start + 1)
+
+        def shadowed(start: int, end: int) -> bool:
+            length = end - start
+            return any(s <= start and end <= e and (e - s) > length for s, e in phrase_spans)
+
         spans: list[tuple[int, int, ValueRef]] = []
         for ref in self.refs:
             needle = ref.value.lower()
             start = lowered.find(needle)
             while start != -1:
-                spans.append((start, start + len(needle), ref))
+                if not shadowed(start, start + len(needle)):
+                    spans.append((start, start + len(needle), ref))
                 start = lowered.find(needle, start + 1)
         kept = [
             s for s in spans

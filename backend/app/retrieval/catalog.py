@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections import deque
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -154,6 +155,35 @@ def build_catalog(schema_path: Path, metrics_path: Path) -> Catalog:
 @lru_cache(maxsize=1)
 def get_catalog() -> Catalog:
     return build_catalog(settings.schema_description_path, settings.metrics_path)
+
+
+@lru_cache(maxsize=1)
+def protected_phrases() -> frozenset[str]:
+    """从 schema 描述/关键词/枚举值/指标别名里提取业务词组，用于值链接去重。
+
+    例如 promotions.discount_rate 的描述里有「折扣力度」，问题问「折扣力度是多少」时
+    不能再把其中的「折扣」当成 promo_type 的枚举值去过滤。词组来自元数据而非题目，
+    换一批问题仍然有效。
+    """
+    phrases: set[str] = set()
+    for entry in get_catalog().tables.values():
+        candidates = [entry.get("description", ""), *entry.get("keywords", [])]
+        for col in entry.get("columns", []):
+            candidates.append(col.get("description", ""))
+            candidates.extend(str(v) for v in col.get("values", []))
+        for text in candidates:
+            for part in re.split(r"[，。、；：（）()\s/,]+", str(text)):
+                part = part.strip().lower()
+                if len(part) >= 2 and re.search(r"[\u4e00-\u9fff]", part):
+                    phrases.add(part)
+    for entry in get_catalog().metrics.values():
+        candidates = [entry.get("name", ""), entry.get("description", ""), *entry.get("aliases", [])]
+        for text in candidates:
+            for part in re.split(r"[，。、；：（）()\s/,]+", str(text)):
+                part = part.strip().lower()
+                if len(part) >= 2 and re.search(r"[\u4e00-\u9fff]", part):
+                    phrases.add(part)
+    return frozenset(phrases)
 
 
 def _format_table(entry: dict) -> str:

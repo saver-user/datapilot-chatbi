@@ -17,7 +17,7 @@ from functools import lru_cache
 from app.config import settings
 from app.retrieval import vector_store
 from app.retrieval.bm25 import BM25Index, Tokenizer, build_vocabulary
-from app.retrieval.catalog import Catalog, build_context, get_catalog
+from app.retrieval.catalog import Catalog, build_context, get_catalog, protected_phrases
 from app.retrieval.embedding import embed_query
 from app.retrieval.value_linking import ValueLink, get_value_index
 
@@ -231,7 +231,12 @@ async def _value_links(question: str, catalog: Catalog) -> list[ValueLink]:
     if index is None:
         return []
     tokenizer = _bm25_index().tokenizer
-    return index.link(question, tokenizer.tokenize(question), skip_words=build_vocabulary(catalog))
+    return index.link(
+        question,
+        tokenizer.tokenize(question),
+        skip_words=build_vocabulary(catalog),
+        protected_phrases=protected_phrases(),
+    )
 
 
 def _result(

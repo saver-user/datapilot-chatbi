@@ -48,6 +48,20 @@ def test_match_metrics_colloquial_sales_volume() -> None:
     assert match_metrics("哪个类目卖得最多", catalog) == ["销量"]
 
 
+def test_match_metrics_colloquial_gmv() -> None:
+    catalog = get_catalog()
+    assert match_metrics("这个月一共卖了多少钱", catalog) == ["GMV"]
+    assert match_metrics("上个月各个渠道的营业额", catalog) == ["GMV"]
+    assert match_metrics("今年累计交易金额", catalog) == ["GMV"]
+    assert match_metrics("卖了多少件", catalog) == ["销量"]
+
+
+def test_match_metrics_colloquial_order_count() -> None:
+    catalog = get_catalog()
+    assert match_metrics("上个月一共成交了几单", catalog) == ["订单量"]
+    assert match_metrics("本月成交单数", catalog) == ["订单量"]
+
+
 def test_build_context_shows_breakdown_sql_and_metric_aliases() -> None:
     catalog = get_catalog()
     context = build_context(catalog, ["orders", "order_items", "daily_traffic"], ["GMV", "转化率"])

@@ -1,7 +1,7 @@
 [
   {
     "name": "GMV",
-    "aliases": ["GMV", "成交额", "销售额", "营收", "交易额"],
+    "aliases": ["GMV", "成交额", "销售额", "营收", "交易额", "营业额", "卖了多少钱", "成交金额", "交易金额"],
     "description": "成交总额：未取消订单（含后来退款的订单）的订单金额之和。按商品、类目拆分时订单金额无法拆到商品，改用明细金额 quantity * unit_price 求和（同一订单的明细金额之和等于 total_amount）。",
     "sql": "SUM(o.total_amount) FILTER (WHERE o.status <> 'cancelled')",
     "breakdown_sql": "SUM(oi.quantity * oi.unit_price) FILTER (WHERE o.status <> 'cancelled')（order_items 关联 orders，按 products 的商品或类目分组）",
@@ -23,7 +23,7 @@
   },
   {
     "name": "订单量",
-    "aliases": ["订单量", "订单数", "单量"],
+    "aliases": ["订单量", "订单数", "单量", "成交了几单", "成交单数", "下了多少单", "成交笔数"],
     "description": "未取消订单的数量。",
     "sql": "COUNT(*) FILTER (WHERE o.status <> 'cancelled')",
     "tables": ["orders"]

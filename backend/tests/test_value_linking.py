@@ -8,7 +8,7 @@ import pytest
 
 from app.config import settings
 from app.retrieval import retrieve, value_linking
-from app.retrieval.catalog import get_catalog
+from app.retrieval.catalog import get_catalog, protected_phrases
 from app.retrieval.value_linking import ValueIndex, ValueRef, get_value_index, text_columns
 
 _REFS = [
@@ -21,6 +21,7 @@ _REFS = [
     ValueRef("promotions", "name", "华南夏日会员日"),
     ValueRef("promotions", "name", "国庆秒杀"),
     ValueRef("promotions", "promo_type", "秒杀"),
+    ValueRef("promotions", "promo_type", "折扣"),
     ValueRef("channels", "name", "APP"),
     ValueRef("orders", "status", "x"),
 ]
@@ -47,6 +48,25 @@ def test_shorter_value_inside_longer_value_is_dropped() -> None:
 def test_case_insensitive_and_single_char_values_ignored() -> None:
     links = ValueIndex(_REFS).link("app 渠道的 x 订单")
     assert [l.mention for l in links] == ["app"]
+
+
+def test_enum_value_inside_domain_phrase_is_not_linked() -> None:
+    question = "国庆秒杀活动是从哪天开始、哪天结束的，折扣力度是多少？"
+    links = ValueIndex(_REFS).link(
+        question,
+        ["国庆", "秒杀", "折扣", "力度"],
+        skip_words=set(),
+        protected_phrases=protected_phrases(),
+    )
+    assert "折扣" not in [l.mention for l in links]
+    assert any(l.mention == "国庆秒杀" for l in links)
+
+
+def test_domain_phrase_does_not_hide_standalone_value() -> None:
+    links = ValueIndex(_REFS).link(
+        "折扣活动有哪些", ["折扣"], skip_words=set(), protected_phrases=protected_phrases()
+    )
+    assert [l.mention for l in links] == ["折扣"]
 
 
 def test_partial_match_from_tokens() -> None:
