@@ -14,12 +14,31 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-# 业务时间基准，后续切换为 date.today() 只需改这里
+# 样例数据的业务时间基准；可用 BUSINESS_DATE 覆盖，未配置时保持历史行为。
 TODAY = date(2026, 11, 24)
 
 DEFAULT_MODEL = "deepseek-flash"
 LLM_TIMEOUT_SECONDS = 60.0
 SUMMARY_MAX_ROWS = 20
+
+# 由 FastAPI lifespan 注入的复用客户端：避免每次调用都重新握手。
+# 单元测试未走 lifespan 时会自动回退到临时客户端，保持既有测试行为不变。
+_shared_client: AsyncOpenAI | None = None
+
+
+def configure_llm_client(client: AsyncOpenAI | None) -> None:
+    """生命周期钩子：设置/释放进程级复用的模型客户端。"""
+    global _shared_client
+    _shared_client = client
+
+
+def business_today() -> date:
+    if settings.business_date:
+        try:
+            return date.fromisoformat(settings.business_date)
+        except ValueError:
+            logger.warning("BUSINESS_DATE 格式无效：%s", settings.business_date)
+    return TODAY
 
 # 规则桩：未配置大模型时，用关键词组合匹配几条固定问题，保证全链路能联调起来。
 _GMV_BY_REGION_SQL = (
@@ -68,7 +87,8 @@ def _next_month_start(day: date) -> date:
     return (day.replace(day=28) + timedelta(days=4)).replace(day=1)
 
 
-def build_time_context(today: date = TODAY) -> str:
+def build_time_context(today: date | None = None) -> str:
+    today = today or business_today()
     """把常见相对时间换算成具体日期区间（左闭右开），写进 prompt。"""
     this_month = _month_start(today)
     last_month = _month_start(this_month - timedelta(days=1))
@@ -87,7 +107,8 @@ def build_time_context(today: date = TODAY) -> str:
     return "\n".join(lines)
 
 
-def build_sql_system_prompt(today: date = TODAY) -> str:
+def build_sql_system_prompt(today: date | None = None) -> str:
+    today = today or business_today()
     return f"""你是资深数据分析师，负责把业务问题翻译成一条 PostgreSQL 查询。
 
 规则：
@@ -111,10 +132,16 @@ def _build_sql_messages(
     *,
     previous_sql: str | None = None,
     error: str | None = None,
+    context_block: str = "",
+    policy_context: str = "",
 ) -> list[dict[str, str]]:
-    user_content = (
-        f"## Schema 上下文\n{schema_context or '（未召回到相关表）'}\n\n## 问题\n{question}"
-    )
+    blocks = [f"## Schema 上下文\n{schema_context or '（未召回到相关表）'}"]
+    if context_block:
+        blocks.append(context_block)
+    if policy_context:
+        blocks.append(policy_context)
+    blocks.append(f"## 问题\n{question}")
+    user_content = "\n\n".join(blocks)
     messages = [
         {"role": "system", "content": build_sql_system_prompt()},
         {"role": "user", "content": user_content},
@@ -174,17 +201,22 @@ def _match_stub_rule(question: str) -> str | None:
 
 
 async def _chat(messages: list[dict[str, str]], *, temperature: float) -> str:
+    kwargs = {
+        "model": settings.llm_model or DEFAULT_MODEL,
+        "temperature": temperature,
+        "messages": messages,
+    }
+    if _shared_client is not None:
+        response = await _shared_client.chat.completions.create(**kwargs)
+        return response.choices[0].message.content or ""
+
     client = AsyncOpenAI(
         base_url=settings.llm_base_url or None,
         api_key=settings.llm_api_key,
         timeout=LLM_TIMEOUT_SECONDS,
     )
     try:
-        response = await client.chat.completions.create(
-            model=settings.llm_model or DEFAULT_MODEL,
-            temperature=temperature,
-            messages=messages,
-        )
+        response = await client.chat.completions.create(**kwargs)
     finally:
         await client.close()
     return response.choices[0].message.content or ""
@@ -196,19 +228,32 @@ async def generate_sql(
     *,
     previous_sql: str | None = None,
     error: str | None = None,
+    context_block: str = "",
+    policy_context: str = "",
+    stub_query: str | None = None,
 ) -> str | None:
     """生成 SQL。
 
     配置了大模型时返回模型输出中解析出的 SQL（解析不到时返回空串，交给校验节点报错重试）；
     未配置时走规则桩，匹配不到返回 None。有 previous_sql / error 时让模型据此修正。
+    context_block / policy_context 分别注入多轮上下文与租户策略，单轮请求时为空。
     """
     if settings.llm_api_key:
         messages = _build_sql_messages(
-            question, schema_context, previous_sql=previous_sql, error=error
+            question,
+            schema_context,
+            previous_sql=previous_sql,
+            error=error,
+            context_block=context_block,
+            policy_context=policy_context,
         )
         content = await _chat(messages, temperature=0)
         return extract_sql(content)
-    return _match_stub_rule(question)
+    sql = _match_stub_rule(question)
+    if sql is None and stub_query:
+        # 规则桩的追问回退：复用最近一次成功问题的 SQL
+        sql = _match_stub_rule(stub_query)
+    return sql
 
 
 @lru_cache(maxsize=1)

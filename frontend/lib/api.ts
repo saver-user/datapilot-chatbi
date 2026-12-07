@@ -1,5 +1,10 @@
 import type {
   AnswerEvent,
+  AttachmentEvent,
+  AttachmentInfo,
+  StatusEvent,
+  TraceEvent,
+  AttributionEvent,
   ChatRequest,
   DoneEvent,
   ErrorEvent,
@@ -14,6 +19,10 @@ import type {
  * 这里手动读取 fetch 响应的 ReadableStream 并解析 SSE 格式。
  */
 export interface ChatStreamCallbacks {
+  onTrace?: (event: TraceEvent) => void;
+  onAttachments?: (event: AttachmentEvent) => void;
+  onStatus?: (event: StatusEvent) => void;
+  onAttribution?: (event: AttributionEvent) => void;
   onRetrieval?: (event: RetrievalEvent) => void;
   onSql?: (event: SqlEvent) => void;
   onResult?: (event: ResultEvent) => void;
@@ -32,20 +41,31 @@ export async function sendChatMessage(
   callbacks: ChatStreamCallbacks,
   signal?: AbortSignal
 ): Promise<void> {
-  const response = await fetch(`${BACKEND_URL}/api/chat`, {
+  const hasFiles = !!request.files?.length;
+  let body: BodyInit;
+  if (hasFiles) {
+    const form = new FormData();
+    form.append("message", request.message);
+    form.append("history", JSON.stringify(request.history ?? []));
+    request.files!.forEach(file => form.append("files", file));
+    body = form;
+  } else {
+    body = JSON.stringify({
+      message: request.message,
+      session_id: request.session_id,
+      include_trace: request.include_trace ?? true,
+    });
+  }
+  const response = await fetch(BACKEND_URL + (hasFiles ? "/api/chat/files" : "/api/chat"), {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(request),
-    signal,
+    headers: hasFiles ? undefined : { "Content-Type": "application/json" },
+    body, signal,
   });
 
   if (!response.ok || !response.body) {
-    callbacks.onError?.({
-      type: "error",
-      message: `请求失败，状态码：${response.status}`,
-    });
+    let message = `请求失败，状态码：${response.status}`;
+    try { const error = await response.json(); if (typeof error.detail === "string") message = error.detail; } catch {}
+    callbacks.onError?.({ type: "error", message });
     return;
   }
 
@@ -116,6 +136,19 @@ function dispatchRawEvent(rawEvent: string, callbacks: ChatStreamCallbacks): voi
 
   const event = parsed as { type?: unknown } & Record<string, unknown>;
   switch (event.type) {
+    case "trace":
+      if (Array.isArray(event.steps) && event.steps.every(
+          (s) => s && typeof s.node === "string" && typeof s.duration_ms === "number"
+      )) {
+        callbacks.onTrace?.({ type: "trace", steps: event.steps as TraceEvent["steps"] });
+      }
+      break;
+    case "status":
+      if (typeof event.message === "string") callbacks.onStatus?.({ type: "status", message: event.message });
+      break;
+    case "attachments":
+      if (Array.isArray(event.files)) callbacks.onAttachments?.({ type: "attachments", files: event.files as AttachmentInfo[] });
+      break;
     case "retrieval":
       callbacks.onRetrieval?.({
         type: "retrieval",
@@ -123,6 +156,16 @@ function dispatchRawEvent(rawEvent: string, callbacks: ChatStreamCallbacks): voi
         metrics: isStringArray(event.metrics) ? event.metrics : [],
       });
       break;
+    case "attribution": {
+      const report = event.report as AttributionEvent["report"] | undefined;
+      if (report && typeof report.metric === "string" && Array.isArray(report.evidence)
+          && report.evidence.every((step) => step && typeof step.stage === "string"
+            && typeof step.sql === "string" && isStringArray(step.columns)
+            && Array.isArray(step.rows) && step.rows.every(Array.isArray))) {
+        callbacks.onAttribution?.({ type: "attribution", report });
+      }
+      break;
+    }
     case "sql":
       callbacks.onSql?.(event as unknown as SqlEvent);
       break;
@@ -141,4 +184,12 @@ function dispatchRawEvent(rawEvent: string, callbacks: ChatStreamCallbacks): voi
     default:
       break;
   }
+}
+
+/** 仅把本项目的标准健康响应视为可用，避免误连同端口的其他服务。 */
+export async function checkBackendHealth(signal?: AbortSignal): Promise<boolean> {
+  const response = await fetch(BACKEND_URL + "/health", { signal });
+  if (!response.ok) return false;
+  const data: unknown = await response.json();
+  return !!data && typeof data === "object" && "status" in data && data.status === "ok";
 }

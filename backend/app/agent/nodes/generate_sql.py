@@ -19,13 +19,16 @@ async def generate_sql_node(state: AgentState) -> dict:
         previous_sql, error = last.get("sql"), last["error"]
         retries += 1
 
+    kwargs: dict = {"previous_sql": previous_sql, "error": error}
+    # 只在确有上下文时传新参数，保持单轮调用的关键字参数集合与历史契约一致。
+    if state.get("context_block"):
+        kwargs["context_block"] = state["context_block"]
+    if state.get("policy_context"):
+        kwargs["policy_context"] = state["policy_context"]
+    if state.get("stub_query"):
+        kwargs["stub_query"] = state["stub_query"]
     try:
-        sql = await generate_sql(
-            state["question"],
-            state.get("schema_context", ""),
-            previous_sql=previous_sql,
-            error=error,
-        )
+        sql = await generate_sql(state["question"], state.get("schema_context", ""), **kwargs)
     except Exception as exc:  # noqa: BLE001 - 大模型调用失败（超时、鉴权等）转成友好错误
         logger.warning("调用大模型生成 SQL 失败", exc_info=True)
         return {"error": f"调用大模型生成 SQL 失败：{exc}", "retries": retries}

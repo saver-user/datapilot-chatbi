@@ -12,6 +12,8 @@ venv/
 # ===== Node / 前端 =====
 node_modules/
 .next/
+.next_prev_*/
+*.tsbuildinfo
 out/
 dist/
 build/
@@ -32,8 +34,13 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 
+# ===== 工作助手内部数据（非项目产物）=====
+.workbuddy/
+
 # ===== 日志与临时文件 =====
 *.log
+logs/
+audit.jsonl
 *.tmp
 
 # ===== 评测输出 =====

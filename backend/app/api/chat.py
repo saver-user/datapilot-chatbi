@@ -1,20 +1,28 @@
-"""对话路由：POST /api/chat，以 SSE 形式依次推送 retrieval / sql / result / answer / done 事件。
+"""对话路由：POST /api/chat，以 SSE 形式推送 trace / retrieval / sql / result / attribution / answer / done。
 
 v1 不要求真正的逐 token 流式生成：后端把整条链路跑完后，依次把各事件发出去即可。
+本层负责横切关注点：鉴权、注入检测、会话记忆、租户策略与审计；Agent 链路保持纯粹。
 """
 
 from __future__ import annotations
 
 import datetime
 import json
+import time
 from collections.abc import AsyncIterator
 from decimal import Decimal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.agent.graph import run_pipeline
+from app.observability.tracing import trace_payload
+from app.security.audit import AuditRecord, get_audit_logger
+from app.security.auth import AuthContext, resolve_auth, tenant_policy_prompt
+from app.security.injection import detect_injection
+from app.session.context import resolve_question
+from app.session.store import SessionStore, SessionTurn, get_session_store
 
 router = APIRouter()
 
@@ -22,8 +30,12 @@ router = APIRouter()
 class ChatRequest(BaseModel):
     """POST /api/chat 的请求体。"""
 
-    message: str
-    session_id: str | None = None
+    message: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+    session_id: str | None = Field(default=None, max_length=128)
+    # 仅在未启用鉴权时作为租户上下文来源；启用鉴权时以 API Key 绑定为准。
+    tenant_id: str | None = Field(default=None, max_length=64)
+    # 按需开启节点追踪事件；默认关闭以保持既有 SSE 事件序列不变。
+    include_trace: bool = False
 
 
 def _json_default(value: object) -> object:
@@ -40,14 +52,58 @@ def _sse_event(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False, default=_json_default)}\n\n"
 
 
-async def _event_stream(message: str) -> AsyncIterator[str]:
-    """跑完整条 Agent 链路后，依次产出 retrieval / sql / result / answer / error / done 事件。"""
+def _blocked_stream(reason: str) -> AsyncIterator[str]:
+    async def stream() -> AsyncIterator[str]:
+        # 对终端用户只给通用提示，不回显命中的规则细节。
+        yield _sse_event({"type": "error", "message": "该问题未通过安全校验，请换一种表述。"})
+        yield _sse_event({"type": "done"})
+
+    return stream()
+
+
+async def _event_stream(
+    message: str,
+    *,
+    session_id: str | None,
+    auth: AuthContext,
+    store: SessionStore,
+    include_trace: bool = False,
+) -> AsyncIterator[str]:
+    """跑完整条 Agent 链路，依次产出各事件，并落会话与审计。"""
+    started = time.perf_counter()
+    state: dict = {}
+    history: list[SessionTurn] = []
+    resolved = None
     try:
-        state = await run_pipeline(message)
+        if session_id:
+            history = await store.history(session_id)
+        resolved = resolve_question(message, history)
+        state = await run_pipeline(
+            message,
+            context_block=resolved.prompt_block(),
+            policy_context=tenant_policy_prompt(auth.tenant_id),
+            stub_query=resolved.stub_query,
+            enable_trace=include_trace,
+        )
     except Exception as exc:  # noqa: BLE001 - 兜底捕获，避免链路外异常导致流中断无提示
         yield _sse_event({"type": "error", "message": f"处理问题时发生意外错误：{exc}"})
         yield _sse_event({"type": "done"})
+        await get_audit_logger().log(
+            AuditRecord(
+                question=message,
+                session_id=session_id,
+                tenant_id=auth.tenant_id,
+                user_id=auth.user_id,
+                intent="error",
+                duration_ms=round((time.perf_counter() - started) * 1000, 2),
+                status="error",
+                error=type(exc).__name__,
+            )
+        )
         return
+
+    if include_trace and state.get("trace"):
+        yield _sse_event(trace_payload(state["trace"]))
 
     tables = state.get("retrieved_tables")
     if tables is not None:
@@ -58,6 +114,9 @@ async def _event_stream(message: str) -> AsyncIterator[str]:
                 "metrics": list(state.get("retrieved_metrics") or []),
             }
         )
+
+    if state.get("attribution"):
+        yield _sse_event({"type": "attribution", "report": state["attribution"]})
 
     sql = state.get("sql")
     if sql:
@@ -78,11 +137,71 @@ async def _event_stream(message: str) -> AsyncIterator[str]:
 
     yield _sse_event({"type": "done"})
 
+    # 会话与审计放在 done 之后，不阻塞用户看到结果。
+    if session_id:
+        try:
+            await store.append(
+                session_id,
+                SessionTurn(
+                    question=message,
+                    answer=state.get("answer") or "",
+                    sql=state.get("sql"),
+                    tables=list(state.get("retrieved_tables") or []),
+                    intent=state.get("intent") or "data_query",
+                ),
+            )
+        except ValueError:
+            pass  # session_id 已在入口校验，这里只做兜底
+    await get_audit_logger().log(
+        AuditRecord(
+            question=message,
+            session_id=session_id,
+            tenant_id=auth.tenant_id,
+            user_id=auth.user_id,
+            intent=state.get("intent"),
+            sql=state.get("sql"),
+            tables=list(state.get("retrieved_tables") or []),
+            row_count=len(state.get("rows") or []),
+            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            status="error" if error else "ok",
+            error=error,
+        )
+    )
+
 
 @router.post("/api/chat")
-async def chat(request: ChatRequest) -> StreamingResponse:
+async def chat(
+    request: ChatRequest,
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+) -> StreamingResponse:
     """接收一条用户消息，返回 SSE 流式响应。"""
+    try:
+        auth = resolve_auth(x_api_key, x_tenant_id or request.tenant_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    verdict = detect_injection(request.message)
+    if verdict.blocked:
+        return StreamingResponse(
+            _blocked_stream(verdict.reason),
+            media_type="text/event-stream",
+        )
+
+    store = get_session_store()
+    if request.session_id:
+        try:
+            store.validate_id(request.session_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     return StreamingResponse(
-        _event_stream(request.message),
+        _event_stream(
+            request.message,
+            session_id=request.session_id,
+            auth=auth,
+            store=store,
+            include_trace=request.include_trace,
+        ),
         media_type="text/event-stream",
     )

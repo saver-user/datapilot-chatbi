@@ -1,4 +1,4 @@
-"""用 LangGraph 把各节点连成带自修正的单轮 Text-to-SQL 链路。
+"""LangGraph：普通查询走带自修正的 Text-to-SQL，归因问题走有预算的证据分析分支。
 
 节点顺序：intent -> schema_retrieve -> generate_sql -> validate_sql -> execute_sql -> answer -> END
   - generate_sql 调用大模型失败 -> answer
@@ -18,21 +18,29 @@ from app.agent.nodes.routing import route_after_execute, route_after_generate, r
 from app.agent.nodes.schema_retrieve import schema_retrieve_node
 from app.agent.nodes.validate_sql import validate_sql_node
 from app.agent.state import AgentState
+from app.attribution.service import attribution_node
+from app.observability.tracing import reset_trace, set_trace, traced
 
 
 def build_graph():
-    """构建并编译 LangGraph 状态图。"""
+    """构建并编译 LangGraph 状态图。节点统一包一层追踪装饰器。"""
     builder = StateGraph(AgentState)
 
-    builder.add_node("intent", intent_node)
-    builder.add_node("schema_retrieve", schema_retrieve_node)
-    builder.add_node("generate_sql", generate_sql_node)
-    builder.add_node("validate_sql", validate_sql_node)
-    builder.add_node("execute_sql", execute_sql_node)
-    builder.add_node("answer", answer_node)
+    builder.add_node("intent", traced("intent")(intent_node))
+    builder.add_node("attribution", traced("attribution")(attribution_node))
+    builder.add_node("schema_retrieve", traced("schema_retrieve")(schema_retrieve_node))
+    builder.add_node("generate_sql", traced("generate_sql")(generate_sql_node))
+    builder.add_node("validate_sql", traced("validate_sql")(validate_sql_node))
+    builder.add_node("execute_sql", traced("execute_sql")(execute_sql_node))
+    builder.add_node("answer", traced("answer")(answer_node))
 
     builder.set_entry_point("intent")
-    builder.add_edge("intent", "schema_retrieve")
+    builder.add_conditional_edges(
+        "intent",
+        lambda state: state["intent"],
+        {"data_query": "schema_retrieve", "attribution": "attribution"},
+    )
+    builder.add_edge("attribution", END)
     builder.add_edge("schema_retrieve", "generate_sql")
     builder.add_conditional_edges(
         "generate_sql",
@@ -58,12 +66,35 @@ def build_graph():
 graph = build_graph()
 
 
-async def run_pipeline(question: str) -> dict:
+async def run_pipeline(
+    question: str,
+    *,
+    context_block: str = "",
+    policy_context: str = "",
+    stub_query: str | None = None,
+    enable_trace: bool = False,
+) -> dict:
     """对外暴露的唯一入口：跑完整条链路，返回最终状态字典。
 
     返回值里包含 retrieved_tables / retrieved_metrics / sql / columns / rows / answer / error /
     sql_error / attempts 等字段（具体取决于链路在哪一步结束）。
+    enable_trace 为 True 时额外返回 trace（节点耗时列表），默认关闭以保持既有调用契约。
     """
-    initial_state: AgentState = {"question": question, "retries": 0, "attempts": []}
-    final_state = await graph.ainvoke(initial_state)
-    return dict(final_state)
+    initial_state: AgentState = {
+        "question": question,
+        "retries": 0,
+        "attempts": [],
+        "context_block": context_block,
+        "policy_context": policy_context,
+        "stub_query": stub_query,
+    }
+    steps: list = []
+    token = set_trace(steps if enable_trace else None)
+    try:
+        final_state = await graph.ainvoke(initial_state)
+    finally:
+        reset_trace(token)
+    result = dict(final_state)
+    if enable_trace:
+        result["trace"] = [step.__dict__ for step in steps]
+    return result

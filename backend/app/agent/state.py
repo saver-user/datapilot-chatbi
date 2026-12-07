@@ -30,3 +30,10 @@ class AgentState(TypedDict, total=False):
     answer: str
     # 不可重试的终止错误（未配置大模型、调用大模型失败、数据库不可用等）
     error: str | None
+    # Structured report, including every validated SQL query and its result.
+    attribution: dict
+    # 多轮对话上下文：由 API 层从会话存储解析后注入，单轮请求时为空。
+    context_block: str
+    policy_context: str
+    # 无模型模式下追问可回退的历史问题。
+    stub_query: str | None

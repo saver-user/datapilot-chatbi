@@ -88,3 +88,11 @@ cd backend
 
 当前评测集 36 题，仅覆盖单轮 Text-to-SQL。后续会按 [docs/roadmap.md](../docs/roadmap.md)
 扩充题量并对齐 BIRD 等公开 Text-to-SQL 评测集的题型分布，同时为归因下钻场景设计多步评测。
+
+## GMV 归因验收
+
+~~~powershell
+backend\.venv\Scripts\python.exe eval\eval_attribution.py
+~~~
+
+需要已导入 data/seed.sql 的数据库，不需要启动 HTTP 服务或配置模型。脚本核对四地区及全国的订单金额与贡献对平、华东库存/流量线索和未下降时的问题前提，结果写入 eval/results/attribution_acceptance.json。这是五场景样例验收，不能作为独立测试集上的归因准确率。详细边界见 [docs/attribution.md](../docs/attribution.md)。

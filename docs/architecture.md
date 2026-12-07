@@ -1,86 +1,68 @@
 # 架构说明
 
-本文档描述 DataPilot 的整体架构，并标注每个模块在当前阶段（第 2 周调优完成）
-的实现状态：**已实现** / **骨架（简化实现）** / **规划中（后续路线图）**。
+当前实现：Text-to-SQL 与混合检索、受限 GMV 归因、附件分析、多轮会话、安全治理与按需追踪。
 
-## 整体链路
+## 请求链路
 
-```
-┌────────────┐      HTTP POST /api/chat          ┌──────────────────────┐
-│  前端       │ ───────────────────────────────▶ │  FastAPI 网关         │
-│ Next.js     │                                   │  app/api/             │
-│ (SSE 对话)  │ ◀─────────────────────────────── │  - GET  /health        │
-└────────────┘   text/event-stream                │  - POST /api/chat      │
-                  data: {"type": "sql", ...}      └───────────┬───────────┘
-                  data: {"type": "result", ...}               │
-                  data: {"type": "answer", ...}                │ 调用
-                  data: {"type": "done"}                       ▼
-                                                   ┌──────────────────────┐
-                                                   │  LangGraph 编排        │
-                                                   │  app/agent/            │
-                                                   │  状态机节点：           │
-                                                   │  1. intent   意图理解   │
-                                                   │  2. retrieve schema召回 │
-                                                   │  3. generate SQL生成   │
-                                                   │  4. guard    安全校验   │
-                                                   │  5. execute  只读执行   │
-                                                   │  6. answer   自然语言化 │
-                                                   └───────────┬───────────┘
-                                                               │
-                        ┌──────────────────────┬──────────────┼──────────────────────┐
-                        ▼                       ▼              ▼                      ▼
-              ┌──────────────────┐   ┌──────────────────┐ ┌──────────────┐  ┌──────────────────┐
-              │ app/retrieval/    │   │ app/llm/          │ │app/sql_guard/│  │ app/db/            │
-              │ 混合 Schema 召回  │   │ OpenAI 兼容客户端  │ │sqlglot AST   │  │ 只读数据库连接      │
-              │ BM25+bge-m3+RRF  │   │ + 规则桩          │ │安全校验       │  │（psycopg 连接池）   │
-              │ +指标口径+值链接  │   │（未配置 LLM_*     │ │（禁止写操作、  │  │                    │
-              │ +外键图补 JOIN    │   │ 环境变量时启用）    │ │SQL 自修正重试）│  │                    │
-              │                  │   │                   │ │              │  │                    │
-              └──────────────────┘   └──────────────────┘ └──────┬───────┘  └─────────┬──────────┘
-                                                                   │  校验通过的 SQL         │ 执行
-                                                                   └────────────────────────┘
-                                                                              │
-                                                                              ▼
-                                                                   ┌──────────────────────┐
-                                                                   │  mcp_servers/          │
-                                                                   │  MCP Server            │
-                                                                   │（数据库连接器，         │
-                                                                   │  封装对业务库的只读查询）│
-                                                                   └───────────┬───────────┘
-                                                                               ▼
-                                                                   ┌──────────────────────┐
-                                                                   │  PostgreSQL(pgvector)  │
-                                                                   │  data/schema.sql       │
-                                                                   │  data/seed.sql         │
-                                                                   │  （电商样例库）          │
-                                                                   └──────────────────────┘
-```
+~~~text
+Next.js 对话界面
+  → POST /api/chat
+      ├ API 边界：API Key 鉴权 / 租户识别 → 提示注入检测 → session_id 校验
+      ├ 会话层：读取历史 → 指代消解 → 上下文摘要 + 租户策略
+      ↓
+  → LangGraph
+      ├ intent → attribution（有边界的归因分支）
+      └ intent → schema_retrieve → generate_sql ⇄ validate_sql / execute_sql → answer
+  → SSE：trace? / retrieval / sql / result / attribution / answer / error / done
+  → 旁路：会话摘要写回 + JSONL 审计
+~~~
 
-## 模块状态一览
+SSE 默认事件序列与 v1 保持一致；`include_trace=true` 时在最前面增加 `trace` 事件。
+节点追踪使用 `ContextVar` 隔离请求，不污染 LangGraph 状态契约。
 
-| 模块 | 职责 | 当前状态 |
-| --- | --- | --- |
-| `frontend/`（Next.js） | SSE 对话界面，渲染 sql / result / answer 事件 | 已实现（单轮对话，非逐 token 流式） |
-| `backend/app/api/` | `GET /health`、`POST /api/chat`（SSE） | 已实现 |
-| `backend/app/agent/` | LangGraph 状态机：意图 → schema 召回 → SQL 生成 → 校验 → 执行 → 回答 | 已实现（单轮线性链路，含 SQL 失败自修正；无多步下钻） |
-| `backend/app/retrieval/` | Schema 召回 | 已实现（BM25 + bge-m3 向量 + RRF 融合 + 外键图补 JOIN；指标别名匹配、值链接与业务词组保护） |
-| `backend/app/llm/` | 模型客户端 | 已实现（OpenAI 兼容客户端接 DeepSeek；未配置模型时规则桩兜底） |
-| `backend/app/sql_guard/` | SQL 安全校验 | 已实现（sqlglot AST：只允许 SELECT、禁止多语句、强制 LIMIT、只读） |
-| `backend/app/db/` | 只读数据库连接 | 已实现（psycopg 异步连接池，只读事务） |
-| `mcp_servers/` | MCP Server 数据库连接器 | 骨架（最小可用的查询工具） |
-| `data/` | 建表 + 样例数据 + schema/指标口径 | 已实现（10 张电商样例表，2 个自然月，覆盖 2 个自然月） |
-| `eval/` | 评测集 + 执行准确率（EX）脚本 | 已实现（36 题开发集 + 25 题独立留出集，含检索召回评测） |
+## 模块实现状态
 
-## 规划中（后续路线图，详见 [roadmap.md](./roadmap.md)）
+| 模块 | 当前职责与边界 |
+| --- | --- |
+| `frontend/` | 工作台界面；SSE 事件分发、证据展开、附件上传、会话内多轮追问、Agent 追踪面板 |
+| `backend/app/api/` | `/health`、`/api/chat`（SSE）、`/api/chat/files`（附件）；鉴权与注入检测在 `chat.py` |
+| `backend/app/agent/` | LangGraph 分流与 SQL 自修正；节点统一包追踪装饰器 |
+| `backend/app/attribution/` | 完整自然月 GMV 环比、类目/渠道贡献、库存/流量线索、金额对平 |
+| `backend/app/retrieval/` | BM25 + bge-m3/pgvector + RRF + 外键补全、指标口径、值链接与词组保护 |
+| `backend/app/llm/` | OpenAI 兼容客户端；lifespan 注入复用实例；多轮上下文与租户策略进入 prompt |
+| `backend/app/session/` | 进程内 LRU+TTL 会话、指代消解、上下文摘要（不复制原始业务数据） |
+| `backend/app/security/` | 注入检测、API Key/租户、策略注入、JSONL 审计（密钥只存哈希指纹） |
+| `backend/app/observability/` | 节点级耗时与状态追踪，按需开启 |
+| `backend/app/sql_guard/` | sqlglot AST 只读校验、表白名单、危险函数限制、强制 LIMIT |
+| `backend/app/db/` | asyncpg 连接池（双重检查 + 锁）、只读事务、语句 5s 超时、归因 35s 总超时 |
+| `mcp_servers/` | MCP 数据库连接器；当前后端直接调用 `app/db/`，未通过 MCP 执行 |
+| `data/` | 10 张业务表、样例数据、Schema 描述与指标口径 |
+| `eval/` | 36 题开发集、25 题留出集、检索评测与归因验收 |
 
-以下能力**目前尚未实现**，是后续周迭代的内容，不要在当前代码里寻找它们：
+## 安全边界
 
-- 归因分析多步下钻（指标异常 → 自动拆解维度 → 定位根因）
-- 多轮对话与指代消解（"那华东具体是哪个品类下降？"）
-- 模型微调（SFT + GRPO）与多模型路由成本对比
-- 行级权限、提示注入防御、SQL 执行沙箱等安全加固
-- 模型微调（SFT + GRPO）与多模型路由成本对比
-- 行级权限、提示注入防御、SQL 执行沙箱等安全加固
-- 评测集扩充，对标 BIRD 等公开 Text-to-SQL benchmark
-- 前端追踪面板（可视化每一步 Agent 决策与耗时）
-- 真正的逐 token 流式生成（当前是整条链路跑完后依次发出事件，不是真流式）
+纵深防御分层：API 鉴权（强）→ 注入检测（规则层）→ 租户策略注入（模型遵循，非强制）→
+SQL AST 白名单（强）→ 数据库只读事务与超时（强）→ 审计留痕（可追溯）。
+
+**租户行级范围目前是策略注入 + 审计，不是数据库级 RLS。** 需要强隔离时应配合
+PostgreSQL RLS 或在 `sql_guard` 增加强制谓词注入，详见 [security.md](security.md)。
+
+## 归因可信度
+
+SQL 模板不接受自由 SQL，也不由模型直接生成；只插入日期解析结果与固定枚举地区。
+订单金额与类目明细分别聚合，避免重复累加。类目、渠道贡献分别对平；失败、截断、缺可比月份时不输出贡献报告。
+库存缺货与流量下降只标作线索，不宣称因果。详见 [attribution.md](attribution.md)。
+
+## 部署与运维
+
+- 多阶段 Dockerfile（Python slim / Node alpine），运行镜像非 root。
+- Compose 编排 Postgres(pgvector)、Redis、backend、frontend，含健康检查与依赖顺序。
+- CI：后端 pytest、前端 typecheck + build、Compose 配置校验。
+- 运行时配置集中在 `.env`，CORS、业务日期、会话容量、鉴权与审计路径均可配。
+
+## 后续迭代
+
+- 会话存储切 Redis 以支持多副本；审计落结构化数据库并接入查询面板。
+- 数据库级行安全（RLS）与强制谓词注入；工具调用权限最小化。
+- 自适应商品下钻、更多指标与比较窗口；模型路由与 SFT 闭环。
+- 真正的逐 token 流式与公开基准评测。

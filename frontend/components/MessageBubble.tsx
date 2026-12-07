@@ -1,41 +1,27 @@
+"use client";
+import { useState } from "react";
 import type { ChatMessage } from "@/lib/types";
+import Icon, { BrandMark } from "./Icon";
+import AttributionReportView from "./AttributionReport";
 import SqlResultTable from "./SqlResultTable";
+import AnswerContent from "./AnswerContent";
+import { fileSize } from "./ChatInput";
 
-interface MessageBubbleProps {
-  message: ChatMessage;
-}
-
-/** 单条消息气泡，展示文本、SQL 和查询结果 */
-export default function MessageBubble({ message }: MessageBubbleProps) {
-  const roleLabel = message.role === "user" ? "我" : "助手";
-
-  return (
-    <div className={`message-bubble message-bubble--${message.role}`}>
-      <div className="message-bubble__role">{roleLabel}</div>
-      <div className="message-bubble__content">{message.content}</div>
-
-      {message.retrieval && message.retrieval.tables.length > 0 && (
-        <div className="message-bubble__retrieval">
-          召回表：{message.retrieval.tables.join("、")}
-          {message.retrieval.metrics.length > 0 &&
-            `  ·  指标：${message.retrieval.metrics.join("、")}`}
-        </div>
-      )}
-
-      {message.sql && (
-        <div className="message-bubble__sql">
-          <div className="message-bubble__sql-label">生成的 SQL</div>
-          <pre>{message.sql}</pre>
-        </div>
-      )}
-
-      {message.result && (
-        <div className="message-bubble__result">
-          <SqlResultTable result={message.result} />
-        </div>
-      )}
-
-      {message.error && <div className="message-bubble__error">错误：{message.error}</div>}
-    </div>
-  );
+export default function MessageBubble({ message }: { message: ChatMessage }) {
+  const [copied,setCopied]=useState(false);
+  const [copyError,setCopyError]=useState(false);
+  async function copy() { try { await navigator.clipboard.writeText(message.content); setCopied(true); setTimeout(()=>setCopied(false),1800); } catch { setCopyError(true); } }
+  if (message.role === "user") return <article className="user-message"><span className="user-avatar">我</span><div className="user-message-body">{!!message.attachments?.length&&<div className="message-attachments">{message.attachments.map((file,index)=><div className="sent-attachment" key={index}>{file.previewUrl?<img src={file.previewUrl} alt={file.name}/>:<Icon name={file.kind==="table"?"grid":"file"} size={19}/>}<div><strong>{file.name}</strong><small>{fileSize(file.size)}</small></div></div>)}</div>}<p>{message.content}</p></div></article>;
+  return <article className="assistant-message"><div className="assistant-heading"><BrandMark small/><strong>DataPilot</strong><span>{message.pending ? "正在分析" : message.error ? "需要留意" : "分析完成"}</span>{!message.pending && !message.error && <Icon name="check" size={14} className="positive"/>}</div>
+    {!!message.sources?.length&&<details className="attachment-sources"><summary><Icon name="paperclip" size={15}/>已读取 {message.sources.length} 个附件<Icon name="down" size={14}/></summary><div>{message.sources.map((file,index)=><section key={index}><strong>{file.name}</strong><span>{file.kind==="image"?(file.analysis_mode==="vision"?"视觉识图":"图片 OCR"):file.kind==="table"?"表格数据":"文档正文"}{file.pages?` · ${file.pages} 页`:""}{file.characters?` · ${file.characters.toLocaleString()} 字`:""}</span>{file.tables.map(table=><p key={table.name}><code>{table.name}</code> {table.label} · {table.rows.toLocaleString()} 行 · {table.columns.length} 列</p>)}{file.warnings.map((warning,i)=><p className="source-warning" key={i}><Icon name="info" size={12}/>{warning}</p>)}</section>)}</div></details>}
+    {message.pending ? <div className="thinking"><span className="thinking-dots"><i/><i/><i/></span><div>{message.status||"正在查询和分析数据"}<p>{message.status?"文件较大或首次识别图片时可能需要稍等":"核对指标口径，整理可验证的分析结果"}</p></div></div> : <>
+      {message.error && <div className="error-box" role="alert"><Icon name="info"/><div><strong>这次分析没有完成</strong><p>{message.error}</p></div></div>}
+      {message.attribution ? <><AttributionReportView report={message.attribution} compact/><details className="narrative-details"><summary>查看完整文字结论<Icon name="down" size={15}/></summary><AnswerContent text={message.content}/></details></> : <AnswerContent text={message.content}/>}
+      {message.sql && <details className="query-details"><summary><Icon name="code" size={16}/>{message.sources?.length?"查看附件计算 SQL":"查看 SQL"}<Icon name="down" size={14}/></summary><pre className="sql-code">{message.sql}</pre></details>}
+      {message.result && <div className="query-result"><div className="result-label"><Icon name="grid" size={15}/>查询结果<span>{message.result.rows.length} 行</span></div><SqlResultTable result={message.result}/></div>}
+      {message.retrieval && <div className="retrieval-tags"><Icon name="database" size={13}/>{message.retrieval.tables.map(t=><span key={t}>{t}</span>)}</div>}
+      {!!message.trace?.length && <details className="query-details trace-details"><summary><Icon name="target" size={16}/>Agent 执行追踪 · {message.trace.length} 步 / {message.trace.reduce((sum,step)=>sum+step.duration_ms,0).toFixed(0)} ms<Icon name="down" size={14}/></summary><div className="trace-list">{message.trace.map((step,index)=><div className="trace-step" key={index}><span className={step.status==="error"?"trace-status trace-status--error":"trace-status"}>{step.status==="error"?"失败":"完成"}</span><strong>{step.node}</strong><span>{step.duration_ms.toFixed(2)} ms</span>{step.detail&&<small>{step.detail}</small>}</div>)}</div></details>}
+      {!message.error && message.content && <div className="message-actions"><button onClick={copy}><Icon name={copied ? "check" : "copy"} size={14}/>{copied ? "已复制" : copyError ? "复制失败，请手动选取" : "复制结论"}</button></div>}
+    </>}
+  </article>;
 }

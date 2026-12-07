@@ -1,11 +1,13 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import ChatWindow from "@/components/ChatWindow";
+import type { CatalogTable, MetricDefinition } from "@/lib/types";
 
-export default function HomePage() {
-  return (
-    <main className="main">
-      <h1 className="main__title">DataPilot</h1>
-      <p className="main__subtitle">企业级数据分析 Agent 平台（ChatBI + 归因分析）</p>
-      <ChatWindow />
-    </main>
-  );
+export default async function HomePage() {
+  const dataRoot = path.resolve(process.cwd(), "../data");
+  const [tables, metrics] = await Promise.all([
+    readFile(path.join(dataRoot, "schema_description.json"), "utf8"),
+    readFile(path.join(dataRoot, "metrics.json"), "utf8"),
+  ]);
+  return <ChatWindow tables={JSON.parse(tables) as CatalogTable[]} metrics={JSON.parse(metrics) as MetricDefinition[]} />;
 }

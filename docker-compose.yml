@@ -11,10 +11,16 @@ services:
       - "5432:5432"
     volumes:
       # 容器启动时会按文件名字母顺序执行 /docker-entrypoint-initdb.d/ 下的 .sql 脚本，
-      # "schema.sql" 字母顺序先于 "seed.sql"，因此建表会先于插入样例数据执行。
-      - ./data/schema.sql:/docker-entrypoint-initdb.d/schema.sql
-      - ./data/seed.sql:/docker-entrypoint-initdb.d/seed.sql
+      # "schema.sql" 先于 "seed.sql"，因此建表先于插入样例数据。
+      - ./data/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+      - ./data/seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dp_user -d datapilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [datapilot]
 
   redis:
     image: redis:7-alpine
@@ -22,6 +28,57 @@ services:
     restart: unless-stopped
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [datapilot]
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: datapilot-backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://dp_user:dp_pass@postgres:5432/datapilot
+      REDIS_URL: redis://redis:6379/0
+      CORS_ORIGINS: http://localhost:3000
+      BACKEND_PORT: 8000
+      # 容器内 BASE_DIR 为 /，显式指定以匹配下面的日志卷挂载点
+      AUDIT_LOG_PATH: /app/logs/audit.jsonl
+    ports:
+      # 宿主机 8001：避免与本机其他项目占用 8000 冲突。
+      - "8001:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - audit_logs:/app/logs
+    networks: [datapilot]
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        # 浏览器从宿主机访问后端，因此使用映射端口 8001。
+        NEXT_PUBLIC_BACKEND_URL: http://localhost:8001
+    container_name: datapilot-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on: [backend]
+    networks: [datapilot]
 
 volumes:
   postgres_data:
+  audit_logs:
+
+networks:
+  datapilot:
+    driver: bridge
