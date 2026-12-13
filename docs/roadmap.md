@@ -65,3 +65,11 @@
 
 - 优化对话界面交互细节（加载态、错误提示、图表展示）
 - 新增 Agent 决策追踪面板，可视化每一步节点的输入/输出与耗时，便于调试与演示
+
+## v1.0.0 企业级私有化与商业化升级（已完成，2026-12-13）
+
+- **M1 · 控制面与强权限**：落地 `meta.*` 控制面元数据表与加密仓储、多数据源只读连接器（PG / MySQL / Doris / StarRocks / DuckDB）、跨方言 `sqlglot` AST 强行级过滤与敏感列阻断、EXPLAIN 代价上限及 `STRICT_PRIVACY_MODE` 零数据出境模式。
+- **M2 · 通用归因与语义工作区**：归因引擎升级为自定义指标/维度/窗口的通用可配置架构，混合检索与值链接支持按工作空间隔离。
+- **M3 · 数据飞轮与 BI 前端**：打通「反馈 → 审核 → Golden SQL Few-shot 注入」飞轮；前端新增纯 SVG 智能图表（`SmartChart`）、CSV 导出、控制面管理台（`AdminConsole`）及 `?embed=1` iframe 门户嵌入。
+- **M4 · 私有化封装与运维**：新增 Redis 多副本会话、SSO/HS256 JWT、离线 License 签发 CLI 与校验、飞书/钉钉/企业微信机器人 Webhook、K8s 部署清单与断网离线交付包脚本，后端测试增至 288 项全通过。
+- 详见 [私有化离线部署与商业运维手册](private-deployment.md) 与 [CHANGELOG.md](../CHANGELOG.md)。
