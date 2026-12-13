@@ -182,7 +182,77 @@ def render_report(report: dict, *, question: str = "") -> str:
     return "\n".join(lines)
 
 
+async def _run_generic_attribution_node(state: dict) -> dict:
+    """M2 通用配置化归因分支：从控制面读取 AttributionSpec，跨方言编译、强权限注入、受控二跳下钻。"""
+    from app.attribution.engine import run_spec_attribution
+    from app.attribution.planner import ClarificationNeeded, plan_attribution
+    from app.attribution.spec import AttributionSpec
+    from app.connectors.registry import get_connector_registry
+    from app.control_plane.repository import DEFAULT_WORKSPACE_ID, get_control_plane_repo
+
+    workspace_id = state.get("workspace_id") or DEFAULT_WORKSPACE_ID
+    repo = get_control_plane_repo()
+    records = await repo.list_attribution_specs(workspace_id)
+    specs = [AttributionSpec.from_dict(r.spec) for r in records]
+
+    try:
+        spec, plan = await plan_attribution(state["question"], specs)
+    except ClarificationNeeded as exc:
+        return {
+            "answer": exc.message,
+            "clarification": {"message": exc.message, "options": exc.options},
+        }
+    except ValueError as exc:
+        return {"answer": str(exc)}
+
+    dialect = state.get("dialect") or settings.default_dialect
+    datasource_id = state.get("datasource_id")
+    access_policy = state.get("access_policy")
+
+    async def _batch_exec(sqls: list[str]) -> list[tuple[list[str], list[list]]]:
+        if datasource_id:
+            ds_cfg = await repo.get_datasource(datasource_id)
+            if ds_cfg is None or ds_cfg.status != "active":
+                raise ValueError(f"归因数据源不可用：{datasource_id}")
+            connector = await get_connector_registry().get(ds_cfg)
+            qresults = await connector.execute_batch_snapshot(sqls)
+            return [(qr.columns, qr.rows) for qr in qresults]
+        return await execute_queries(sqls)
+
+    try:
+        async with asyncio.timeout(35):
+            report = await run_spec_attribution(
+                spec,
+                plan,
+                executor=_batch_exec,
+                dialect=dialect,
+                access_policy=access_policy,
+                question=state["question"],
+            )
+        return {
+            "attribution": report,
+            "answer": report["summary_text"],
+            "policy_applied": bool(report.get("policy_applied")),
+            "retrieved_metrics": [spec.metric_name],
+            "retrieved_tables": list(spec.tables),
+        }
+    except ValueError as exc:
+        return {"error": str(exc), "answer": str(exc)}
+    except Exception:
+        logger.exception("Generic attribution queries failed")
+        return {"error": "归因数据查询失败或超时，请稍后重试。", "answer": "未生成归因结论：查询失败或超时。"}
+
+
 async def attribution_node(state: dict) -> dict:
+    use_generic = bool(
+        state.get("use_generic_attribution")
+        or state.get("datasource_id")
+        or state.get("access_policy") is not None
+        or (state.get("workspace_id") and state.get("workspace_id") != "default")
+    )
+    if use_generic:
+        return await _run_generic_attribution_node(state)
+
     try:
         plan = parse_plan(state["question"])
     except ValueError as exc:

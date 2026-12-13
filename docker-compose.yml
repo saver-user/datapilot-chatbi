@@ -10,8 +10,9 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      # 容器启动时会按文件名字母顺序执行 /docker-entrypoint-initdb.d/ 下的 .sql 脚本，
-      # "schema.sql" 先于 "seed.sql"，因此建表先于插入样例数据。
+      # 容器启动时会按文件名字母顺序执行 /docker-entrypoint-initdb.d/ 下的 .sql 脚本：
+      # 00_meta_schema.sql（控制面元数据）→ schema.sql（样例建表）→ seed.sql（样例数据）。
+      - ./data/meta_schema.sql:/docker-entrypoint-initdb.d/00_meta_schema.sql:ro
       - ./data/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
       - ./data/seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro
       - postgres_data:/var/lib/postgresql/data

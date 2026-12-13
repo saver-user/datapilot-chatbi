@@ -50,9 +50,36 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
     # 覆盖规则桩的"今天"，留空则使用内置样例数据基准日。
     business_date: str = ""
+    session_backend: str = "memory"  # memory | redis
     session_ttl_seconds: float = Field(default=3600.0, gt=0)
     session_max_turns: int = Field(default=12, ge=1)
     session_max_sessions: int = Field(default=500, ge=1)
+
+    # ---- 私有化商业版控制面与安全增强（M1）----
+    # 零数据出境模式：开启后不将查询结果行回传给外部大模型，改用本地确定性摘要。
+    strict_privacy_mode: bool = False
+    # 开启后将 TENANT_REGIONS 编译为 AST 强行级谓词注入，而不仅是提示词约束。
+    enforce_row_level_policy: bool = False
+    # 控制面持久化后端：memory | postgres
+    control_plane_backend: str = "memory"
+    # 数据源凭证加密主密钥；私有化生产环境应显式设置强随机密钥。
+    control_plane_master_key: str = ""
+    # 默认数据源 SQL 方言：postgres | mysql | duckdb | doris | starrocks | clickhouse
+    default_dialect: str = "postgres"
+    # 可选 EXPLAIN 总代价熔断阈值；留空不拦截。
+    sql_max_explain_cost: float | None = None
+    # 控制面管理接口密钥（请求头 X-Admin-Key）；留空时若 auth_enabled=true 则拒绝管理访问。
+    admin_api_key: str = ""
+
+    # ---- 私有化商业封装（M4：离线 License / 企业 JWT-SSO / IM 机器人）----
+    license_enforced: bool = False
+    license_key: str = ""
+    license_signing_secret: str = ""
+    jwt_secret: str = ""
+    jwt_issuer: str = "datapilot"
+    jwt_ttl_seconds: int = Field(default=3600, ge=60, le=86400 * 30)
+    # 企业 IM Webhook 校验 Token（支持 feishu / dingtalk / wecom）
+    im_bot_verify_token: str = ""
 
     @property
     def schema_description_path(self) -> Path:

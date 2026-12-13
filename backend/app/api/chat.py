@@ -16,10 +16,11 @@ from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agent.graph import run_pipeline
+from app.agent.graph import run_pipeline, stream_pipeline
+from app.config import settings
 from app.observability.tracing import trace_payload
 from app.security.audit import AuditRecord, get_audit_logger
-from app.security.auth import AuthContext, resolve_auth, tenant_policy_prompt
+from app.security.auth import AuthContext, resolve_access_policy, resolve_auth, tenant_policy_prompt
 from app.security.injection import detect_injection
 from app.session.context import resolve_question
 from app.session.store import SessionStore, SessionTurn, get_session_store
@@ -36,6 +37,11 @@ class ChatRequest(BaseModel):
     tenant_id: str | None = Field(default=None, max_length=64)
     # 按需开启节点追踪事件；默认关闭以保持既有 SSE 事件序列不变。
     include_trace: bool = False
+    # M1 商业化扩展字段：可选工作空间与数据源 ID，默认兼容既有单库行为。
+    workspace_id: str = Field(default="default", max_length=64)
+    datasource_id: str | None = Field(default=None, max_length=64)
+    # M3：按需开启 LangGraph 节点级真流式进度推送（默认关闭以保持既有 SSE 契约不变）。
+    stream_progress: bool = False
 
 
 def _json_default(value: object) -> object:
@@ -68,23 +74,56 @@ async def _event_stream(
     auth: AuthContext,
     store: SessionStore,
     include_trace: bool = False,
+    workspace_id: str = "default",
+    datasource_id: str | None = None,
+    stream_progress: bool = False,
 ) -> AsyncIterator[str]:
-    """跑完整条 Agent 链路，依次产出各事件，并落会话与审计。"""
+    """跑完整条 Agent 链路（支持节点级真流式进度推送），依次产出各事件，并落会话与审计。"""
     started = time.perf_counter()
     state: dict = {}
     history: list[SessionTurn] = []
     resolved = None
+    strict_privacy = settings.strict_privacy_mode
+    dialect = settings.default_dialect
     try:
         if session_id:
             history = await store.history(session_id)
         resolved = resolve_question(message, history)
-        state = await run_pipeline(
-            message,
-            context_block=resolved.prompt_block(),
-            policy_context=tenant_policy_prompt(auth.tenant_id),
-            stub_query=resolved.stub_query,
-            enable_trace=include_trace,
+        access_policy = await resolve_access_policy(
+            auth, workspace_id=workspace_id, role=auth.role
         )
+        if datasource_id:
+            from app.control_plane.repository import get_control_plane_repo
+
+            ds = await get_control_plane_repo().get_datasource(datasource_id)
+            if ds is not None:
+                dialect = ds.dialect
+        pipeline_kwargs: dict[str, object] = {
+            "context_block": resolved.prompt_block(),
+            "policy_context": tenant_policy_prompt(auth.tenant_id),
+            "stub_query": resolved.stub_query,
+            "enable_trace": include_trace,
+        }
+        if workspace_id and workspace_id != "default":
+            pipeline_kwargs["workspace_id"] = workspace_id
+        if access_policy is not None:
+            pipeline_kwargs["access_policy"] = access_policy
+        if dialect != settings.default_dialect:
+            pipeline_kwargs["dialect"] = dialect
+        if datasource_id:
+            pipeline_kwargs["datasource_id"] = datasource_id
+        if strict_privacy:
+            pipeline_kwargs["strict_privacy_mode"] = True
+
+        if stream_progress:
+            yield _sse_event({"type": "status", "message": "正在理解业务问题并调度分析链路…"})
+            async for kind, payload in stream_pipeline(message, **pipeline_kwargs):
+                if kind == "status":
+                    yield _sse_event({"type": "status", "message": payload["message"]})
+                elif kind == "final":
+                    state = payload
+        else:
+            state = await run_pipeline(message, **pipeline_kwargs)
     except Exception as exc:  # noqa: BLE001 - 兜底捕获，避免链路外异常导致流中断无提示
         yield _sse_event({"type": "error", "message": f"处理问题时发生意外错误：{exc}"})
         yield _sse_event({"type": "done"})
@@ -94,7 +133,10 @@ async def _event_stream(
                 session_id=session_id,
                 tenant_id=auth.tenant_id,
                 user_id=auth.user_id,
+                workspace_id=workspace_id,
+                datasource_id=datasource_id,
                 intent="error",
+                privacy_mode=strict_privacy,
                 duration_ms=round((time.perf_counter() - started) * 1000, 2),
                 status="error",
                 error=type(exc).__name__,
@@ -131,6 +173,9 @@ async def _event_stream(
         if columns or rows:
             yield _sse_event({"type": "result", "columns": columns, "rows": rows})
 
+    if state.get("clarification"):
+        yield _sse_event({"type": "clarification", **state["clarification"]})
+
     answer = state.get("answer")
     if answer:
         yield _sse_event({"type": "answer", "content": answer})
@@ -158,8 +203,13 @@ async def _event_stream(
             session_id=session_id,
             tenant_id=auth.tenant_id,
             user_id=auth.user_id,
+            workspace_id=workspace_id,
+            datasource_id=datasource_id,
             intent=state.get("intent"),
             sql=state.get("sql"),
+            original_sql=state.get("original_sql"),
+            policy_applied=bool(state.get("policy_applied")),
+            privacy_mode=strict_privacy,
             tables=list(state.get("retrieved_tables") or []),
             row_count=len(state.get("rows") or []),
             duration_ms=round((time.perf_counter() - started) * 1000, 2),
@@ -174,10 +224,15 @@ async def chat(
     request: ChatRequest,
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> StreamingResponse:
     """接收一条用户消息，返回 SSE 流式响应。"""
     try:
-        auth = resolve_auth(x_api_key, x_tenant_id or request.tenant_id)
+        auth = resolve_auth(
+            x_api_key,
+            x_tenant_id or request.tenant_id,
+            authorization=authorization,
+        )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
@@ -202,6 +257,9 @@ async def chat(
             auth=auth,
             store=store,
             include_trace=request.include_trace,
+            workspace_id=request.workspace_id,
+            datasource_id=request.datasource_id,
+            stream_progress=request.stream_progress,
         ),
         media_type="text/event-stream",
     )

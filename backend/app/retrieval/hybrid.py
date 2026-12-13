@@ -17,9 +17,16 @@ from functools import lru_cache
 from app.config import settings
 from app.retrieval import vector_store
 from app.retrieval.bm25 import BM25Index, Tokenizer, build_vocabulary
-from app.retrieval.catalog import Catalog, build_context, get_catalog, protected_phrases
+from app.retrieval.catalog import (
+    Catalog,
+    build_context,
+    extract_protected_phrases,
+    get_catalog,
+    get_workspace_catalog,
+    protected_phrases,
+)
 from app.retrieval.embedding import embed_query
-from app.retrieval.value_linking import ValueLink, get_value_index
+from app.retrieval.value_linking import ValueLink, get_value_index, merge_value_links
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +44,8 @@ class RetrievalResult:
     mode: str = "hybrid"
     # 值链接命中的取值说明（只在 hybrid 模式下计算）
     values: list[str] = field(default_factory=list)
+    # M3：命中的历史已验证 Golden SQL 条目 ID
+    golden_sql_ids: list[str] = field(default_factory=list)
 
 
 class VectorUnavailable(RuntimeError):
@@ -47,6 +56,22 @@ class VectorUnavailable(RuntimeError):
 def _bm25_index() -> BM25Index:
     catalog = get_catalog()
     return BM25Index(catalog.documents(), Tokenizer(build_vocabulary(catalog)))
+
+
+_workspace_bm25_cache: dict[int, BM25Index] = {}
+
+
+def _bm25_index_for(catalog: Catalog) -> BM25Index:
+    if catalog is get_catalog():
+        return _bm25_index()
+    key = id(catalog)
+    cached = _workspace_bm25_cache.get(key)
+    if cached is None:
+        if len(_workspace_bm25_cache) > 64:
+            _workspace_bm25_cache.clear()
+        cached = BM25Index(catalog.documents(), Tokenizer(build_vocabulary(catalog)))
+        _workspace_bm25_cache[key] = cached
+    return cached
 
 
 def match_metrics(question: str, catalog: Catalog) -> list[str]:
@@ -76,8 +101,9 @@ def _keyword_tables(question: str, catalog: Catalog) -> list[str]:
     return matched or catalog.table_names
 
 
-def _bm25_tables(question: str) -> list[tuple[str, float]]:
-    return [(doc.name, score) for doc, score in _bm25_index().search(question, doc_type="table")]
+def _bm25_tables(question: str, catalog: Catalog | None = None) -> list[tuple[str, float]]:
+    index = _bm25_index_for(catalog) if catalog is not None else _bm25_index()
+    return [(doc.name, score) for doc, score in index.search(question, doc_type="table")]
 
 
 async def _vector_tables(question: str, catalog: Catalog) -> list[tuple[str, float]]:
@@ -167,18 +193,34 @@ def complete_join_paths(catalog: Catalog, tables: list[str], scores: dict[str, f
         selected.extend(added)
 
 
-async def retrieve(question: str, *, mode: str = "hybrid", top_k: int | None = None) -> RetrievalResult:
+async def retrieve(
+    question: str,
+    *,
+    mode: str = "hybrid",
+    top_k: int | None = None,
+    workspace_id: str | None = None,
+    access_policy: object | None = None,
+    extra_value_links: list[ValueLink] | None = None,
+) -> RetrievalResult:
     if mode not in MODES:
         raise ValueError(f"未知检索模式：{mode}，可选 {', '.join(MODES)}")
     top_k = top_k or settings.retrieval_top_k
-    catalog = get_catalog()
+    catalog = await get_workspace_catalog(workspace_id) if workspace_id else get_catalog()
     metrics = match_metrics(question, catalog)
     effective_mode = mode
 
+    allowed_tables = getattr(access_policy, "allowed_tables", None)
+    blocked_columns = getattr(access_policy, "blocked_columns", None)
+
+    def _filter_allowed(tables: list[str]) -> list[str]:
+        if allowed_tables is None:
+            return tables
+        return [t for t in tables if t.lower() in allowed_tables]
+
     if mode == "keyword":
-        tables = _keyword_tables(question, catalog)
+        tables = _filter_allowed(_keyword_tables(question, catalog))
         scores = {t: 1.0 for t in tables}
-        return _result(catalog, tables, metrics, scores, effective_mode)
+        return _result(catalog, tables, metrics, scores, effective_mode, blocked_columns=blocked_columns)
 
     vector_ranked: list[tuple[str, float]] = []
     if mode in ("vector", "hybrid"):
@@ -189,15 +231,15 @@ async def retrieve(question: str, *, mode: str = "hybrid", top_k: int | None = N
             effective_mode = "bm25" if mode == "vector" else "hybrid(bm25)"
 
     if effective_mode == "vector":
-        picked = vector_ranked[:top_k]
-        return _result(catalog, [t for t, _ in picked], metrics, dict(picked), effective_mode)
+        picked = [(t, s) for t, s in vector_ranked if allowed_tables is None or t.lower() in allowed_tables][:top_k]
+        return _result(catalog, [t for t, _ in picked], metrics, dict(picked), effective_mode, blocked_columns=blocked_columns)
 
-    bm25_ranked = _bm25_tables(question)
+    bm25_ranked = _bm25_tables(question, catalog)
     if effective_mode == "bm25":
-        picked = bm25_ranked[:top_k]
+        picked = [(t, s) for t, s in bm25_ranked if allowed_tables is None or t.lower() in allowed_tables][:top_k]
         if not picked:
-            return _result(catalog, catalog.table_names, metrics, {}, effective_mode)
-        return _result(catalog, [t for t, _ in picked], metrics, dict(picked), effective_mode)
+            return _result(catalog, _filter_allowed(catalog.table_names), metrics, {}, effective_mode, blocked_columns=blocked_columns)
+        return _result(catalog, [t for t, _ in picked], metrics, dict(picked), effective_mode, blocked_columns=blocked_columns)
 
     metric_tables: list[str] = []
     for name in metrics:
@@ -205,7 +247,9 @@ async def retrieve(question: str, *, mode: str = "hybrid", top_k: int | None = N
             if t in catalog.tables and t not in metric_tables:
                 metric_tables.append(t)
 
-    links = await _value_links(question, catalog)
+    links = await _value_links(question, catalog, workspace_id=workspace_id)
+    if extra_value_links:
+        links = merge_value_links(links, extra_value_links)
     value_tables: list[str] = []
     for link in links:
         for ref in link.refs:
@@ -216,17 +260,57 @@ async def retrieve(question: str, *, mode: str = "hybrid", top_k: int | None = N
     rankings = [[t for t, _ in bm25_ranked[:top_k]], [t for t, _ in vector_ranked[:top_k]], metric_tables]
     fused = rrf_fuse([r for r in rankings if r])
     if not fused:
-        return _result(catalog, catalog.table_names, metrics, {}, effective_mode)
+        return _result(catalog, _filter_allowed(catalog.table_names), metrics, {}, effective_mode, blocked_columns=blocked_columns)
 
     ordered = sorted(fused, key=lambda t: fused[t], reverse=True)
     tables = ordered[:top_k]
     tables.extend(t for t in [*metric_tables, *value_tables] if t not in tables)
     tables = complete_join_paths(catalog, tables, fused)
+    tables = _filter_allowed(tables)
     scores = {t: round(fused.get(t, 0.0), 6) for t in tables}
-    return _result(catalog, tables, metrics, scores, effective_mode, links)
+    golden_examples = await _golden_sql_examples(question, workspace_id=workspace_id)
+    return _result(
+        catalog,
+        tables,
+        metrics,
+        scores,
+        effective_mode,
+        links,
+        blocked_columns=blocked_columns,
+        golden_examples=golden_examples,
+    )
 
 
-async def _value_links(question: str, catalog: Catalog) -> list[ValueLink]:
+async def _golden_sql_examples(question: str, *, workspace_id: str | None = None) -> list:
+    from app.control_plane.repository import DEFAULT_WORKSPACE_ID, get_control_plane_repo
+
+    try:
+        repo = get_control_plane_repo()
+        return await repo.search_golden_sql(workspace_id or DEFAULT_WORKSPACE_ID, question, top_k=3)
+    except Exception:  # noqa: BLE001 - 飞轮查询失败不影响主检索
+        logger.warning("检索 Golden SQL 失败，已跳过", exc_info=True)
+        return []
+
+
+async def _value_links(question: str, catalog: Catalog, *, workspace_id: str | None = None) -> list[ValueLink]:
+    if workspace_id and catalog is not get_catalog():
+        # 非默认自定义工作空间先使用元数据里的静态枚举，避免误查默认电商样例库
+        from app.retrieval.value_linking import ValueIndex, ValueRef
+
+        refs: list[ValueRef] = []
+        for tname, entry in catalog.tables.items():
+            for col in entry.get("columns", []):
+                for val in col.get("values") or ():
+                    refs.append(ValueRef(tname, str(col["name"]), str(val)))
+        if not refs:
+            return []
+        tokenizer = _bm25_index_for(catalog).tokenizer
+        return ValueIndex(refs).link(
+            question,
+            tokenizer.tokenize(question),
+            skip_words=build_vocabulary(catalog),
+            protected_phrases=extract_protected_phrases(catalog),
+        )
     index = await get_value_index(catalog)
     if index is None:
         return []
@@ -246,15 +330,26 @@ def _result(
     scores: dict[str, float],
     mode: str,
     links: list[ValueLink] | None = None,
+    *,
+    blocked_columns: dict[str, frozenset[str]] | None = None,
+    golden_examples: list | None = None,
 ) -> RetrievalResult:
     value_lines = [link.describe() for link in links or []]
     return RetrievalResult(
         tables=tables,
         metrics=metrics,
-        context=build_context(catalog, tables, metrics, value_lines),
+        context=build_context(
+            catalog,
+            tables,
+            metrics,
+            value_lines,
+            blocked_columns_by_table=blocked_columns,
+            golden_examples=golden_examples,
+        ),
         scores=scores,
         mode=mode,
         values=value_lines,
+        golden_sql_ids=[g.id for g in (golden_examples or ())],
     )
 
 

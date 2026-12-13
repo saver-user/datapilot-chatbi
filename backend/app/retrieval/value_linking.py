@@ -183,3 +183,72 @@ def reset_cache() -> None:
     global _index, _failed_at
     _index = None
     _failed_at = None
+
+
+def merge_value_links(base: list[ValueLink], extra: list[ValueLink]) -> list[ValueLink]:
+    """合并低基数内存值链接与高基数模糊实体链接，按 mention 去重。"""
+    seen = {item.mention.lower() for item in base}
+    merged = list(base)
+    for item in extra:
+        key = item.mention.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append(item)
+    return merged
+
+
+class PgTrigramValueResolver:
+    """高基数实体列模糊值链接器：基于 PostgreSQL pg_trgm 相似度检索 Top-K 实体。
+
+    适用于商品名、客户名、门店名等超过 MAX_DISTINCT_VALUES（>200）无法全量缓存在内存的维度列。
+    """
+
+    def __init__(
+        self,
+        dsn: str | None = None,
+        *,
+        threshold: float = 0.3,
+        top_k: int = MAX_PARTIAL_CANDIDATES,
+    ) -> None:
+        self._dsn = dsn or settings.database_url
+        self._threshold = threshold
+        self._top_k = top_k
+
+    async def resolve(
+        self,
+        terms: list[str],
+        targets: list[tuple[str, str]],
+    ) -> list[ValueLink]:
+        """对给定候选词在指定 (table, column) 上用 pg_trgm 查回最相似的实体取值。"""
+        valid_targets = [
+            (t, c) for t, c in targets if _IDENTIFIER_RE.match(t) and _IDENTIFIER_RE.match(c)
+        ]
+        clean_terms = [t.strip() for t in terms if len(t.strip()) >= MIN_VALUE_LENGTH]
+        if not valid_targets or not clean_terms:
+            return []
+
+        conn = await asyncpg.connect(self._dsn, timeout=_CONNECT_TIMEOUT_SECONDS)
+        links: list[ValueLink] = []
+        try:
+            async with conn.transaction(readonly=True):
+                for term in clean_terms:
+                    refs: list[ValueRef] = []
+                    for table, col in valid_targets:
+                        sql = (
+                            f'SELECT DISTINCT "{col}" AS v, similarity("{col}"::text, $1) AS sim '
+                            f'FROM "{table}" '
+                            f'WHERE "{col}" IS NOT NULL AND similarity("{col}"::text, $1) >= $2 '
+                            f"ORDER BY sim DESC LIMIT {int(self._top_k)}"
+                        )
+                        rows = await conn.fetch(sql, term, self._threshold, timeout=_QUERY_TIMEOUT_SECONDS)
+                        for r in rows:
+                            refs.append(ValueRef(table, col, str(r["v"])))
+                    if refs:
+                        exact = any(r.value.lower() == term.lower() for r in refs)
+                        links.append(ValueLink(term, tuple(refs[: self._top_k]), exact))
+        except Exception as exc:  # noqa: BLE001 - 高基数实体链接失败不阻断主链路
+            logger.warning("pg_trgm 高基数实体链接失败，已跳过：%r", exc)
+            return []
+        finally:
+            await conn.close()
+        return links

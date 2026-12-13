@@ -1,7 +1,13 @@
 import type {
+  AdminAccessPolicy,
+  AdminDataSource,
+  AdminFeedbackItem,
+  AdminGoldenSql,
+  AdminSystemStatus,
   AnswerEvent,
   AttachmentEvent,
   AttachmentInfo,
+  ClarificationEvent,
   StatusEvent,
   TraceEvent,
   AttributionEvent,
@@ -11,6 +17,8 @@ import type {
   ResultEvent,
   RetrievalEvent,
   SqlEvent,
+  WorkspaceCatalogResponse,
+  WorkspaceSummary,
 } from "./types";
 
 /**
@@ -23,6 +31,7 @@ export interface ChatStreamCallbacks {
   onAttachments?: (event: AttachmentEvent) => void;
   onStatus?: (event: StatusEvent) => void;
   onAttribution?: (event: AttributionEvent) => void;
+  onClarification?: (event: ClarificationEvent) => void;
   onRetrieval?: (event: RetrievalEvent) => void;
   onSql?: (event: SqlEvent) => void;
   onResult?: (event: ResultEvent) => void;
@@ -53,7 +62,9 @@ export async function sendChatMessage(
     body = JSON.stringify({
       message: request.message,
       session_id: request.session_id,
+      workspace_id: request.workspace_id ?? "default",
       include_trace: request.include_trace ?? true,
+      stream_progress: request.stream_progress ?? true,
     });
   }
   const response = await fetch(BACKEND_URL + (hasFiles ? "/api/chat/files" : "/api/chat"), {
@@ -166,6 +177,15 @@ function dispatchRawEvent(rawEvent: string, callbacks: ChatStreamCallbacks): voi
       }
       break;
     }
+    case "clarification":
+      if (typeof event.message === "string") {
+        callbacks.onClarification?.({
+          type: "clarification",
+          message: event.message,
+          options: isStringArray(event.options) ? event.options : [],
+        });
+      }
+      break;
     case "sql":
       callbacks.onSql?.(event as unknown as SqlEvent);
       break;
@@ -192,4 +212,137 @@ export async function checkBackendHealth(signal?: AbortSignal): Promise<boolean>
   if (!response.ok) return false;
   const data: unknown = await response.json();
   return !!data && typeof data === "object" && "status" in data && data.status === "ok";
+}
+
+/** M3：提交用户点赞/点踩反馈，进入 Golden SQL 校准飞轮 */
+export async function submitChatFeedback(payload: {
+  question: string;
+  rating: "up" | "down";
+  sql_text?: string;
+  answer_excerpt?: string;
+  comment?: string;
+  session_id?: string;
+  workspace_id?: string;
+}): Promise<void> {
+  const res = await fetch(BACKEND_URL + "/api/chat/feedback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(`提交反馈失败（${res.status}）`);
+  }
+}
+
+async function adminFetch<T>(path: string, adminKey: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(init?.headers as Record<string, string> | undefined),
+  };
+  if (adminKey.trim()) {
+    headers["X-Admin-Key"] = adminKey.trim();
+  }
+  const res = await fetch(BACKEND_URL + path, { ...init, headers });
+  if (!res.ok) {
+    let detail = `请求失败（${res.status}）`;
+    try {
+      const body = await res.json();
+      if (typeof body.detail === "string") detail = body.detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  return (await res.json()) as T;
+}
+
+export const fetchAdminStatus = (key: string) =>
+  adminFetch<AdminSystemStatus>("/api/admin/system/status", key);
+
+export const fetchAdminDatasources = (key: string, workspaceId = "default") =>
+  adminFetch<AdminDataSource[]>(`/api/admin/datasources?workspace_id=${encodeURIComponent(workspaceId)}`, key);
+
+export const upsertAdminDatasource = (
+  key: string,
+  payload: { id: string; name: string; dialect: string; dsn: string; workspace_id?: string; is_default?: boolean }
+) =>
+  adminFetch<AdminDataSource>("/api/admin/datasources", key, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const testAdminDatasource = (key: string, id: string) =>
+  adminFetch<{ ok: boolean; dialect: string; server_version: string; latency_ms: number }>(
+    `/api/admin/datasources/${encodeURIComponent(id)}/test`,
+    key,
+    { method: "POST" }
+  );
+
+export const fetchAdminPolicies = (key: string, workspaceId = "default") =>
+  adminFetch<AdminAccessPolicy[]>(`/api/admin/policies?workspace_id=${encodeURIComponent(workspaceId)}`, key);
+
+export const upsertAdminPolicy = (
+  key: string,
+  payload: {
+    id: string;
+    subject_type: string;
+    subject_id: string;
+    allowed_tables: string[];
+    row_filters: Record<string, string>;
+    blocked_columns: Record<string, string[]>;
+    workspace_id?: string;
+  }
+) =>
+  adminFetch<AdminAccessPolicy>("/api/admin/policies", key, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const fetchAdminFeedback = (key: string, workspaceId = "default") =>
+  adminFetch<AdminFeedbackItem[]>(`/api/admin/feedback?workspace_id=${encodeURIComponent(workspaceId)}`, key);
+
+export const approveAdminFeedback = (
+  key: string,
+  feedbackId: string,
+  payload: { corrected_sql: string; verified_by?: string }
+) =>
+  adminFetch<{ feedback: AdminFeedbackItem; golden_sql: AdminGoldenSql }>(
+    `/api/admin/feedback/${encodeURIComponent(feedbackId)}/approve`,
+    key,
+    { method: "POST", body: JSON.stringify(payload) }
+  );
+
+export const fetchAdminGoldenSql = (key: string, workspaceId = "default") =>
+  adminFetch<AdminGoldenSql[]>(`/api/admin/golden-sql?workspace_id=${encodeURIComponent(workspaceId)}`, key);
+
+export const createAdminWorkspace = (
+  key: string,
+  payload: {
+    id: string;
+    name: string;
+    description?: string;
+    default_dialect?: string;
+    strict_privacy_mode?: boolean;
+  }
+) =>
+  adminFetch<{ id: string; name: string; description: string }>("/api/admin/workspaces", key, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+/** 多工作空间公开工作台接口 */
+export async function fetchWorkspaces(signal?: AbortSignal): Promise<WorkspaceSummary[]> {
+  const res = await fetch(BACKEND_URL + "/api/workspaces", { signal });
+  if (!res.ok) throw new Error(`加载工作空间列表失败（${res.status}）`);
+  return (await res.json()) as WorkspaceSummary[];
+}
+
+export async function fetchWorkspaceCatalog(
+  workspaceId: string,
+  signal?: AbortSignal
+): Promise<WorkspaceCatalogResponse> {
+  const res = await fetch(
+    `${BACKEND_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/catalog`,
+    { signal }
+  );
+  if (!res.ok) throw new Error(`加载工作空间目录失败（${res.status}）`);
+  return (await res.json()) as WorkspaceCatalogResponse;
 }

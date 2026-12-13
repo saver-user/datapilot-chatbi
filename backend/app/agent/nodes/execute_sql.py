@@ -9,6 +9,9 @@ from __future__ import annotations
 import asyncpg
 
 from app.agent.state import AgentState
+from app.connectors.base import ConnectorError, QueryCostError, QueryExecutionError
+from app.connectors.registry import get_connector_registry
+from app.control_plane.repository import get_control_plane_repo
 from app.db.connection import execute_query
 
 
@@ -24,12 +27,27 @@ def _describe_pg_error(exc: asyncpg.PostgresError) -> str:
 async def execute_sql_node(state: AgentState) -> dict:
     sql = state["sql"]
     attempts = list(state.get("attempts") or [])
+    datasource_id = state.get("datasource_id")
     try:
-        columns, rows = await execute_query(sql)
-    except asyncpg.PostgresError as exc:
-        error = f"执行 SQL 时数据库报错：{_describe_pg_error(exc)}"
+        if datasource_id:
+            repo = get_control_plane_repo()
+            ds_cfg = await repo.get_datasource(datasource_id)
+            if ds_cfg is None or ds_cfg.status != "active":
+                raise ConnectorError(f"数据源不可用或不存在：{datasource_id}")
+            connector = await get_connector_registry().get(ds_cfg)
+            qres = await connector.execute_readonly(sql)
+            columns, rows = qres.columns, qres.rows
+        else:
+            columns, rows = await execute_query(sql)
+    except (asyncpg.PostgresError, QueryExecutionError) as exc:
+        detail = _describe_pg_error(exc) if isinstance(exc, asyncpg.PostgresError) else str(exc)
+        error = f"执行 SQL 时数据库报错：{detail}"
         attempts.append({"sql": sql, "stage": "execute", "error": error})
         return {"sql_error": error, "attempts": attempts}
+    except (QueryCostError, ConnectorError) as exc:
+        error = str(exc)
+        attempts.append({"sql": sql, "stage": "execute", "error": error})
+        return {"error": error, "attempts": attempts}
     except Exception as exc:  # noqa: BLE001 - 执行阶段其他异常统一转成友好错误，不让链路中断
         error = f"执行 SQL 时出错：{exc}"
         attempts.append({"sql": sql, "stage": "execute", "error": error})

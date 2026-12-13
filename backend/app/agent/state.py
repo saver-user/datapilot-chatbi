@@ -37,3 +37,14 @@ class AgentState(TypedDict, total=False):
     policy_context: str
     # 无模型模式下追问可回退的历史问题。
     stub_query: str | None
+    # ---- M1/M2 商业化私有版扩展状态（均可选，保持单测与既有契约兼容）----
+    workspace_id: str
+    dialect: str
+    datasource_id: str | None
+    access_policy: object | None
+    original_sql: str | None
+    policy_applied: bool
+    enforced_tables: list[str]
+    strict_privacy_mode: bool
+    use_generic_attribution: bool
+    clarification: dict | None

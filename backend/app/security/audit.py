@@ -23,8 +23,13 @@ class AuditRecord:
     session_id: str | None = None
     tenant_id: str | None = None
     user_id: str | None = None
+    workspace_id: str = "default"
+    datasource_id: str | None = None
     intent: str | None = None
     sql: str | None = None
+    original_sql: str | None = None
+    policy_applied: bool = False
+    privacy_mode: bool = False
     tables: list[str] = field(default_factory=list)
     row_count: int = 0
     duration_ms: float = 0.0

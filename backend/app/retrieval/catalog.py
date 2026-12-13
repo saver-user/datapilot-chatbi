@@ -125,7 +125,8 @@ def _metric_doc_text(entry: dict) -> str:
 
 
 def _parse_edges(tables: dict[str, dict]) -> list[JoinEdge]:
-    edges = []
+    edges: list[JoinEdge] = []
+    seen: set[tuple[str, str, str, str]] = set()
     for name, entry in tables.items():
         for col in entry.get("columns", []):
             fk = col.get("foreign_key")
@@ -133,7 +134,20 @@ def _parse_edges(tables: dict[str, dict]) -> list[JoinEdge]:
                 continue
             ref_table, ref_column = fk.split(".", 1)
             if ref_table in tables:
-                edges.append(JoinEdge(name, col["name"], ref_table, ref_column))
+                key = (name, col["name"], ref_table, ref_column)
+                if key not in seen:
+                    seen.add(key)
+                    edges.append(JoinEdge(*key))
+        # M2：支持控制面人工声明的逻辑外键（企业数仓常见无物理 FK 场景）
+        for rel in entry.get("relationships", []):
+            col_name = rel.get("column") or rel.get("from_column")
+            ref_table = rel.get("ref_table") or rel.get("to_table")
+            ref_col = rel.get("ref_column") or rel.get("to_column")
+            if col_name and ref_table and ref_col and ref_table in tables:
+                key = (name, str(col_name), str(ref_table), str(ref_col))
+                if key not in seen:
+                    seen.add(key)
+                    edges.append(JoinEdge(*key))
     return edges
 
 
@@ -152,21 +166,76 @@ def build_catalog(schema_path: Path, metrics_path: Path) -> Catalog:
     return Catalog(tables=tables, metrics=metrics, edges=_parse_edges(tables))
 
 
+def build_catalog_from_models(models: list, metrics: list) -> Catalog:
+    """将控制面 SemanticModel 与 MetricDef 编译为统一检索 Catalog。"""
+    tables: dict[str, dict] = {}
+    for m in models:
+        tname = str(m.table_name).lower()
+        tables[tname] = {
+            "table": tname,
+            "display_name": m.display_name or tname,
+            "description": m.description or "",
+            "time_column": m.time_column,
+            "is_fact_table": bool(m.is_fact_table),
+            "columns": list(m.columns or []),
+            "sensitive_columns": list(m.sensitive_columns or ()),
+            "relationships": list(m.relationships or []),
+            "keywords": list(m.keywords or ()),
+        }
+    metric_map: dict[str, dict] = {}
+    for mt in metrics:
+        metric_map[mt.name] = {
+            "name": mt.name,
+            "aliases": list(mt.aliases or ()),
+            "description": mt.description or "",
+            "sql": mt.sql_expr,
+            "breakdown_sql": mt.breakdown_sql,
+            "tables": list(mt.tables or ()),
+            "allowed_dimensions": list(mt.allowed_dimensions or ()),
+        }
+    return Catalog(tables=tables, metrics=metric_map, edges=_parse_edges(tables))
+
+
+_workspace_catalog_cache: dict[str, Catalog] = {}
+
+
+def invalidate_workspace_catalog(workspace_id: str | None = None) -> None:
+    """语义层变更后清理缓存，使新表、逻辑外键与指标立即生效。"""
+    if workspace_id is None:
+        _workspace_catalog_cache.clear()
+    else:
+        _workspace_catalog_cache.pop(workspace_id, None)
+
+
+async def get_workspace_catalog(workspace_id: str | None = None) -> Catalog:
+    """按工作空间获取语义 Catalog：优先读取控制面，空时回退默认本地文件。"""
+    ws_id = (workspace_id or "").strip()
+    if not ws_id:
+        return get_catalog()
+    cached = _workspace_catalog_cache.get(ws_id)
+    if cached is not None:
+        return cached
+    from app.control_plane.repository import get_control_plane_repo
+
+    repo = get_control_plane_repo()
+    models = await repo.list_semantic_models(ws_id)
+    metrics = await repo.list_metrics(ws_id)
+    if not models and not metrics:
+        return get_catalog()
+    catalog = build_catalog_from_models(models, metrics)
+    _workspace_catalog_cache[ws_id] = catalog
+    return catalog
+
+
 @lru_cache(maxsize=1)
 def get_catalog() -> Catalog:
     return build_catalog(settings.schema_description_path, settings.metrics_path)
 
 
-@lru_cache(maxsize=1)
-def protected_phrases() -> frozenset[str]:
-    """从 schema 描述/关键词/枚举值/指标别名里提取业务词组，用于值链接去重。
-
-    例如 promotions.discount_rate 的描述里有「折扣力度」，问题问「折扣力度是多少」时
-    不能再把其中的「折扣」当成 promo_type 的枚举值去过滤。词组来自元数据而非题目，
-    换一批问题仍然有效。
-    """
+def extract_protected_phrases(catalog: Catalog) -> frozenset[str]:
+    """从任意 Catalog 的 schema 描述/关键词/枚举值/指标别名里提取业务词组，用于值链接去重。"""
     phrases: set[str] = set()
-    for entry in get_catalog().tables.values():
+    for entry in catalog.tables.values():
         candidates = [entry.get("description", ""), *entry.get("keywords", [])]
         for col in entry.get("columns", []):
             candidates.append(col.get("description", ""))
@@ -176,7 +245,7 @@ def protected_phrases() -> frozenset[str]:
                 part = part.strip().lower()
                 if len(part) >= 2 and re.search(r"[\u4e00-\u9fff]", part):
                     phrases.add(part)
-    for entry in get_catalog().metrics.values():
+    for entry in catalog.metrics.values():
         candidates = [entry.get("name", ""), entry.get("description", ""), *entry.get("aliases", [])]
         for text in candidates:
             for part in re.split(r"[，。、；：（）()\s/,]+", str(text)):
@@ -186,9 +255,19 @@ def protected_phrases() -> frozenset[str]:
     return frozenset(phrases)
 
 
-def _format_table(entry: dict) -> str:
+@lru_cache(maxsize=1)
+def protected_phrases() -> frozenset[str]:
+    """默认工作空间的业务保护词组。"""
+    return extract_protected_phrases(get_catalog())
+
+
+def _format_table(entry: dict, *, blocked_columns: frozenset[str] | None = None) -> str:
+    blocked = blocked_columns or frozenset()
     lines = [f"### 表 {entry['table']}：{entry.get('description', '')}"]
     for col in entry.get("columns", []):
+        cname = str(col["name"]).lower()
+        if cname in blocked:
+            continue
         line = f"- {col['name']} {col.get('type', '')}：{col.get('description', '')}"
         if col.get("values"):
             line += "；可选值：" + "、".join(f"'{v}'" for v in col["values"])
@@ -211,14 +290,25 @@ def _format_metric(entry: dict) -> str:
 
 
 def build_context(
-    catalog: Catalog, tables: list[str], metrics: list[str], value_lines: list[str] | None = None
+    catalog: Catalog,
+    tables: list[str],
+    metrics: list[str],
+    value_lines: list[str] | None = None,
+    *,
+    blocked_columns_by_table: dict[str, frozenset[str]] | None = None,
+    golden_examples: list | None = None,
 ) -> str:
-    """拼出直接放进 SQL 生成 prompt 的 schema 上下文。"""
+    """拼出直接放进 SQL 生成 prompt 的 schema 上下文（自动隐藏策略阻断的敏感列并注入 Golden SQL Few-shot）。"""
+    blocked_map = blocked_columns_by_table or {}
     parts = []
     if value_lines:
         parts.append("## 问题中提到的取值（过滤时使用这些精确取值）\n" + "\n".join(value_lines))
     parts.append("## 相关表")
-    parts.extend(_format_table(catalog.tables[t]) for t in tables if t in catalog.tables)
+    parts.extend(
+        _format_table(catalog.tables[t], blocked_columns=blocked_map.get(t.lower()))
+        for t in tables
+        if t in catalog.tables
+    )
 
     edges = catalog.edges_within(tables)
     if edges:
@@ -230,4 +320,10 @@ def build_context(
         alias_note = "，".join(f"{a} = {t}" for a, t in METRIC_SQL_ALIASES.items())
         parts.append(f"## 指标口径（SQL 片段中的表别名：{alias_note}）")
         parts.extend(_format_metric(m) for m in metric_entries)
+
+    if golden_examples:
+        ex_lines = ["## 参考已验证 SQL（历史口径校准样例，优先保持一致）"]
+        for ex in golden_examples:
+            ex_lines.append(f"- 问题：{ex.question}\n  已验证 SQL：{ex.sql_text}")
+        parts.append("\n".join(ex_lines))
     return "\n\n".join(parts)

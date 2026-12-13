@@ -12,7 +12,14 @@ logger = logging.getLogger(__name__)
 
 async def schema_retrieve_node(state: AgentState) -> dict:
     try:
-        result = await retrieve(state["question"])
+        workspace_id = state.get("workspace_id")
+        access_policy = state.get("access_policy")
+        kwargs: dict = {}
+        if workspace_id:
+            kwargs["workspace_id"] = workspace_id
+        if access_policy is not None:
+            kwargs["access_policy"] = access_policy
+        result = await retrieve(state["question"], **kwargs)
     except Exception:  # noqa: BLE001 - 召回失败时继续生成，由 SQL 白名单校验兜底
         logger.warning("Schema 召回失败，使用空上下文继续", exc_info=True)
         return {"schema_context": "", "retrieved_tables": [], "retrieved_metrics": []}

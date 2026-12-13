@@ -129,12 +129,42 @@ class SessionStore:
             self._data.popitem(last=False)
 
 
-_store: SessionStore | None = None
+_store: SessionStore | object | None = None
 
 
-def get_session_store() -> SessionStore:
-    """进程内单例。"""
+def configure_session_store(store: SessionStore | object | None) -> None:
+    """生命周期/测试钩子：显式注入或重置会话存储实例。"""
+    global _store
+    _store = store
+
+
+def get_session_store():
+    """进程内单例：按 SESSION_BACKEND 返回内存或 Redis 会话存储。"""
     global _store
     if _store is None:
-        _store = SessionStore()
+        from app.config import settings
+
+        if settings.session_backend.lower() == "redis":
+            from app.session.redis_store import RedisSessionStore
+
+            _store = RedisSessionStore(
+                redis_url=settings.redis_url,
+                max_turns=settings.session_max_turns,
+                ttl_seconds=settings.session_ttl_seconds,
+            )
+        else:
+            _store = SessionStore(
+                max_sessions=settings.session_max_sessions,
+                max_turns=settings.session_max_turns,
+                ttl_seconds=settings.session_ttl_seconds,
+            )
     return _store
+
+
+async def close_session_store() -> None:
+    global _store
+    if _store is not None:
+        close_fn = getattr(_store, "close", None)
+        if callable(close_fn):
+            await close_fn()
+        _store = None
