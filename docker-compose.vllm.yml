@@ -1,0 +1,64 @@
+# DataPilot 企业级 GPU 私有化推理叠加编排（vLLM OpenAI 兼容服务端）
+# 启动方式：
+#   docker compose -f docker-compose.yml -f docker-compose.vllm.yml up -d
+# 说明：
+#   - 适用于企业内网 Linux + NVIDIA GPU 生产环境（无需联网，挂载本地离线模型目录）。
+#   - 默认开启 --enable-prefix-caching，复用 ChatBI 固定的 Schema 与指标口径 System Prompt 前缀，降低 TTFT。
+#   - vLLM 仅在内部 Docker 网桥暴露，配合 STRICT_PRIVACY_MODE 与 LLM_REQUIRE_PRIVATE_ENDPOINT 实现零数据出境。
+
+services:
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest}
+    container_name: datapilot-vllm
+    restart: unless-stopped
+    ipc: host
+    volumes:
+      - ${VLLM_MODEL_DIR:-./models}:/models:ro
+    command:
+      - --model
+      - ${VLLM_MODEL_PATH:-/models/Qwen2.5-14B-Instruct}
+      - --served-model-name
+      - ${VLLM_SERVED_MODEL_NAME:-Qwen2.5-14B-Instruct}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --enable-prefix-caching
+      - --gpu-memory-utilization
+      - "${VLLM_GPU_MEM_UTIL:-0.85}"
+      - --max-model-len
+      - "${VLLM_MAX_MODEL_LEN:-16384}"
+      - --tensor-parallel-size
+      - "${VLLM_TP_SIZE:-1}"
+      - --api-key
+      - "${VLLM_API_KEY:-datapilot-vllm-internal}"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: ${VLLM_GPU_COUNT:-1}
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    networks: [datapilot]
+
+  backend:
+    environment:
+      LLM_PROVIDER: vllm
+      LLM_BASE_URL: http://vllm:8000/v1
+      LLM_MODEL: ${VLLM_SERVED_MODEL_NAME:-Qwen2.5-14B-Instruct}
+      LLM_API_KEY: ${VLLM_API_KEY:-datapilot-vllm-internal}
+      STRICT_PRIVACY_MODE: "true"
+      LLM_REQUIRE_PRIVATE_ENDPOINT: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      vllm:
+        condition: service_healthy

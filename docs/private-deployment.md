@@ -12,11 +12,19 @@
 - **Backend（FastAPI + LangGraph）**：只读连接器（PG / MySQL / Doris / StarRocks / DuckDB）、跨方言 `sqlglot` AST 强权限改写引擎、通用归因引擎与 Golden SQL 飞轮。
 - **Frontend（Next.js 14）**：智能问数、纯 SVG BI 图表与 CSV 导出、归因证据链、控制面管理台与 `?embed=1` 纯净 iframe 嵌入模式。
 
-### 零数据出境模式（推荐金融/国企/大厂启用）
-在 `.env` 中开启 `STRICT_PRIVACY_MODE=true`：
-1. 仅将脱敏后的表结构与指标口径发给大模型（可对接内网 vLLM/Ollama/SGLang）；
+### 零数据出境与内网 vLLM GPU 私有化推理（推荐金融/国企/大厂启用）
+在 `.env` 中开启 `STRICT_PRIVACY_MODE=true` 与 `LLM_REQUIRE_PRIVATE_ENDPOINT=true`：
+1. 仅将脱敏后的表结构与指标口径发给内网私有推理服务（`vLLM` / `SGLang`），代码层硬拦截任何公网 `LLM_BASE_URL`；
 2. SQL 在客户内网执行；
 3. **查询结果明细绝不回传给外部大模型**，直接由本地确定性模板 + 前端表格/图表呈现。
+
+一键启动 **PostgreSQL + Redis + Backend + Frontend + vLLM GPU 推理引擎**：
+```bash
+# 将本地权重挂载到 ./models（无需联网下载），默认开启 --enable-prefix-caching 复用 Schema 前缀
+docker compose -f docker-compose.yml -f docker-compose.vllm.yml up -d
+# 验证内网推理引擎就绪状态与已加载模型
+curl -s http://localhost:8001/health/llm
+```
 
 ---
 

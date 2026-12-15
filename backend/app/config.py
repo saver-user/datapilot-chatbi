@@ -15,9 +15,14 @@ DATA_DIR = BASE_DIR / "data"
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=str(BASE_DIR / ".env"), extra="ignore")
 
+    llm_provider: str = "openai"  # openai | vllm | sglang | ollama
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
+    # 私有化强约束：开启后禁止将 LLM 请求发往公网地址（仅放行内网/本机/容器服务名）
+    llm_require_private_endpoint: bool = False
+    # 透传给 vLLM / SGLang 等推理引擎的扩展参数（如 guided_decoding_backend / chat_template_kwargs）
+    llm_extra_body: dict = Field(default_factory=dict)
     llm_vision_model: str = ""
     llm_vision_base_url: str = ""
     llm_vision_api_key: str = ""

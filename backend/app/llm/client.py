@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
 from datetime import date, timedelta
 from functools import lru_cache
+from urllib.parse import urlparse
 
+import httpx
 from openai import AsyncOpenAI
 
 from app.config import settings
@@ -20,6 +23,97 @@ TODAY = date(2026, 11, 24)
 DEFAULT_MODEL = "deepseek-flash"
 LLM_TIMEOUT_SECONDS = 60.0
 SUMMARY_MAX_ROWS = 20
+PRIVATE_INFERENCE_PROVIDERS = frozenset({"vllm", "sglang", "ollama"})
+PRIVATE_HOST_SUFFIXES = (".local", ".internal", ".corp", ".lan", ".svc", ".cluster.local")
+
+
+def is_private_llm_endpoint(base_url: str) -> bool:
+    """判断推理服务地址是否属于内网/本机/容器私有网络地址。"""
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if host in {"localhost", "host.docker.internal"}:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return bool(ip.is_private or ip.is_loopback or ip.is_link_local)
+    except ValueError:
+        pass
+    # Docker Compose / Kubernetes 同命名空间短服务名（无点号，如 http://vllm:8000/v1）
+    if "." not in host:
+        return True
+    return any(host.endswith(suffix) for suffix in PRIVATE_HOST_SUFFIXES)
+
+
+def llm_is_configured() -> bool:
+    """判断是否已启用真实大模型调用（公有云 API Key 或私有 vLLM/SGLang/Ollama 内网地址）。"""
+    if settings.llm_api_key:
+        return True
+    provider = (settings.llm_provider or "openai").strip().lower()
+    return provider in PRIVATE_INFERENCE_PROVIDERS and bool((settings.llm_base_url or "").strip())
+
+
+def resolve_llm_api_key() -> str:
+    """vLLM / SGLang 等内网推理服务未配鉴权密钥时使用 EMPTY 占位，满足 OpenAI SDK 校验。"""
+    if settings.llm_api_key:
+        return settings.llm_api_key
+    return "EMPTY"
+
+
+def validate_llm_endpoint_privacy(base_url: str | None = None) -> None:
+    """开启 LLM_REQUIRE_PRIVATE_ENDPOINT 时硬拦截发往公网的推理请求。"""
+    if not settings.llm_require_private_endpoint:
+        return
+    target = base_url if base_url is not None else settings.llm_base_url
+    if not is_private_llm_endpoint(target):
+        raise ValueError(
+            f"私有化安全策略已拦截公网模型地址：{target or '<empty>'}（仅允许内网/本机 vLLM/SGLang/Ollama 服务）"
+        )
+
+
+async def probe_llm_backend(timeout: float = 3.0) -> dict:
+    """探测配置的模型推理服务端（如内网 vLLM / SGLang）是否就绪及已加载模型列表。"""
+    provider = (settings.llm_provider or "openai").strip().lower()
+    base_url = (settings.llm_base_url or "").strip().rstrip("/")
+    configured = llm_is_configured()
+    private_ep = is_private_llm_endpoint(base_url) if base_url else False
+    info: dict = {
+        "provider": provider,
+        "configured": configured,
+        "model": settings.llm_model or DEFAULT_MODEL,
+        "endpoint": base_url,
+        "private_endpoint": private_ep,
+        "privacy_guard": bool(settings.llm_require_private_endpoint),
+        "reachable": False,
+        "models": [],
+    }
+    if not configured or not base_url:
+        info["status"] = "stub"
+        return info
+    if settings.llm_require_private_endpoint and not private_ep:
+        info["status"] = "blocked_public_endpoint"
+        info["error"] = "LLM_REQUIRE_PRIVATE_ENDPOINT 已开启，拒绝探测公网模型地址"
+        return info
+
+    models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
+    headers = {"Authorization": f"Bearer {resolve_llm_api_key()}"}
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(models_url, headers=headers)
+            resp.raise_for_status()
+            payload = resp.json()
+            data = payload.get("data") if isinstance(payload, dict) else []
+            info["models"] = [item.get("id") for item in data if isinstance(item, dict) and item.get("id")]
+            info["reachable"] = True
+            info["status"] = "ok"
+    except Exception as exc:  # noqa: BLE001
+        info["status"] = "unreachable"
+        info["error"] = str(exc)
+    return info
 
 # 由 FastAPI lifespan 注入的复用客户端：避免每次调用都重新握手。
 # 单元测试未走 lifespan 时会自动回退到临时客户端，保持既有测试行为不变。
@@ -201,18 +295,21 @@ def _match_stub_rule(question: str) -> str | None:
 
 
 async def _chat(messages: list[dict[str, str]], *, temperature: float) -> str:
-    kwargs = {
+    validate_llm_endpoint_privacy()
+    kwargs: dict = {
         "model": settings.llm_model or DEFAULT_MODEL,
         "temperature": temperature,
         "messages": messages,
     }
+    if settings.llm_extra_body:
+        kwargs["extra_body"] = dict(settings.llm_extra_body)
     if _shared_client is not None:
         response = await _shared_client.chat.completions.create(**kwargs)
         return response.choices[0].message.content or ""
 
     client = AsyncOpenAI(
         base_url=settings.llm_base_url or None,
-        api_key=settings.llm_api_key,
+        api_key=resolve_llm_api_key(),
         timeout=LLM_TIMEOUT_SECONDS,
     )
     try:
@@ -238,7 +335,7 @@ async def generate_sql(
     未配置时走规则桩，匹配不到返回 None。有 previous_sql / error 时让模型据此修正。
     context_block / policy_context 分别注入多轮上下文与租户策略，单轮请求时为空。
     """
-    if settings.llm_api_key:
+    if llm_is_configured():
         messages = _build_sql_messages(
             question,
             schema_context,
@@ -322,7 +419,7 @@ async def summarize_answer(
     metrics: list[str] | None = None,
 ) -> str:
     """把查询结果总结成面向用户的自然语言回答；大模型调用失败时退回模板回答。"""
-    if not settings.llm_api_key:
+    if not llm_is_configured():
         return _template_answer(columns, rows)
     messages = _build_summary_messages(question, columns, rows, sql=sql, metrics=metrics)
     try:

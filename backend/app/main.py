@@ -17,7 +17,12 @@ from app.api.integrations import router as integrations_router
 from app.config import settings
 from app.connectors.registry import close_all_connectors
 from app.db.connection import close_pool
-from app.llm.client import LLM_TIMEOUT_SECONDS, configure_llm_client
+from app.llm.client import (
+    LLM_TIMEOUT_SECONDS,
+    configure_llm_client,
+    llm_is_configured,
+    resolve_llm_api_key,
+)
 from app.session.store import close_session_store
 
 logger = logging.getLogger(__name__)
@@ -27,14 +32,19 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """统一管理外部资源：启动时准备复用客户端，退出时优雅释放。"""
     client: AsyncOpenAI | None = None
-    if settings.llm_api_key:
+    if llm_is_configured():
         client = AsyncOpenAI(
             base_url=settings.llm_base_url or None,
-            api_key=settings.llm_api_key,
+            api_key=resolve_llm_api_key(),
             timeout=LLM_TIMEOUT_SECONDS,
         )
         configure_llm_client(client)
-        logger.info("模型客户端已初始化：%s", settings.llm_model or "default")
+        logger.info(
+            "模型客户端已初始化：provider=%s model=%s base_url=%s",
+            settings.llm_provider,
+            settings.llm_model or "default",
+            settings.llm_base_url or "default",
+        )
     try:
         yield
     finally:
