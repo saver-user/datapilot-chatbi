@@ -1,15 +1,39 @@
 # DataPilot：企业级数据分析 Agent 平台（ChatBI + 归因分析）
 
+[![CI](https://github.com/saver-user/datapilot-chatbi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/saver-user/datapilot-chatbi/actions/workflows/ci.yml)
+![Tests](https://img.shields.io/badge/pytest-307%20passed-2ea44f)
+![Holdout EX](https://img.shields.io/badge/Holdout%20EX-25%2F25%20(100%25)-1d4ed8)
+![Private LLM](https://img.shields.io/badge/Private%20LLM-vLLM%20%7C%20SGLang%20%7C%20Zero--Exfil-0f766e)
+![Stack](https://img.shields.io/badge/Stack-FastAPI%20%C2%B7%20LangGraph%20%C2%B7%20Next.js%2014-334155)
+
 业务人员用自然语言提问（"华东区上月 GMV 为什么下降？"），系统理解指标口径，在受控权限内安全查询数据库，
 生成可核查的证据链，并支持多轮追问。
 
-当前状态：**v1.0.0-enterprise** —— 覆盖 **Text-to-SQL + 混合检索 + 通用归因引擎 + 多数据源控制面 + AST 强行级权限 + Golden SQL 飞轮 + BI 图表/管理台 + 企业私有化封装（离线部署/K8s/License/SSO-JWT/IM 机器人）**，
-后端 **288 项**测试全部通过，前端 TypeScript 与生产构建通过，支持 Docker Compose、Kubernetes 与断网离线交付包部署。
+当前状态：**v1.0.0-enterprise** —— 覆盖 **Text-to-SQL + 混合检索 + 通用归因引擎 + 多数据源控制面 + AST 强行级权限 + 内网 vLLM 私有推理零数据出境 + Golden SQL 飞轮 + BI 图表/管理台 + 企业私有化封装（离线部署/K8s/License/SSO-JWT/IM 机器人）**，
+后端 **307 项**测试全部通过，前端 TypeScript 与生产构建通过，支持 Docker Compose、vLLM GPU 叠加编排、Kubernetes 与断网离线交付包部署。
+
+## 界面预览
+
+| 智能问数工作台（支持多模态附件与连续追问） | 企业分析总览与工作空间 |
+| :---: | :---: |
+| ![DataPilot 智能问数](docs/images/datapilot-chatbi.png) | ![DataPilot 分析总览](docs/images/datapilot-workbench.png) |
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    UI["Next.js 14 前端<br/>SSE 流式对话 / SmartChart / AdminConsole"] --> API["FastAPI 网关<br/>SSO-JWT / 注入拦截 / Redis 多副本会话"]
+    API --> G["LangGraph 状态图<br/>意图分流 → Schema 召回 → SQL 自修正(≤2次) → 归因汇总"]
+    G --> R["混合检索与语义目录<br/>BM25 + bge-m3/pgvector + RRF + 值链接 + Golden SQL"]
+    G --> AST["sqlglot 跨方言 AST 安全层<br/>白名单 / 派生表强行级过滤 / 敏感列阻断 / EXPLAIN 护栏"]
+    G --> LLM["私有化模型网关<br/>内网 vLLM(Prefix Caching) / SGLang / 零数据出境校验"]
+    AST --> DB[("多数据源只读连接器<br/>PG / MySQL / Doris / StarRocks / DuckDB")]
+```
 
 ## 核心能力
 
 - **自然语言问数**：LangGraph 编排（意图 → Schema 召回 → SQL 生成 → AST 校验 → 只读执行 → 总结），
-  校验/执行失败自动修正最多 2 次；支持 `STRICT_PRIVACY_MODE` 零数据出境模式（查询结果明细不回传外部大模型）；未配置大模型时用规则桩跑通全流程。
+  校验/执行失败自动修正最多 2 次；支持 `STRICT_PRIVACY_MODE` 零数据出境模式（查询结果明细不回传外部大模型）与 `LLM_REQUIRE_PRIVATE_ENDPOINT` 内网地址强校验，配套 `docker-compose.vllm.yml` 一键接入内网 vLLM GPU 推理（开启 `--enable-prefix-caching`）及 `/health/llm` 探针。
 - **语义工作区与混合检索**：多工作空间隔离，jieba/BM25 + bge-m3/pgvector + RRF 融合 + 外键 JOIN 补全 + 高基数模糊值链接与业务词组保护。
 - **多数据源控制面**：支持 PostgreSQL / MySQL / Apache Doris / StarRocks / DuckDB 只读连接器，凭证对称加密存储、在线连通测试与 Schema 自动内省，配套 `meta.*` 控制面元数据表。
 - **AST 强安全治理**：跨方言 `sqlglot` AST 白名单校验、派生表包装式强行级过滤（Row-Level Policy）、敏感列阻断、EXPLAIN 执行代价护栏、提示注入拦截、API Key / 企业 SSO HS256 JWT 鉴权与 JSONL 审计留痕。
