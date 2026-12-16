@@ -58,13 +58,28 @@ function promptsForWorkspace(ws: WorkspaceSummary, metrics: MetricDefinition[]):
 }
 
 type View = "overview" | "chat" | "catalog" | "metrics" | "admin";
-const navItems: { id: View; label: string; icon: IconName }[] = [
-  { id: "overview", label: "分析总览", icon: "grid" },
-  { id: "chat", label: "智能问数", icon: "chat" },
-  { id: "catalog", label: "数据目录", icon: "database" },
-  { id: "metrics", label: "指标口径", icon: "book" },
-  { id: "admin", label: "控制面管理", icon: "shield" },
+
+const navGroups: { title: string; items: { id: View; label: string; icon: IconName; tag?: string }[] }[] = [
+  {
+    title: "分析工作台",
+    items: [
+      { id: "overview", label: "分析总览", icon: "grid" },
+      { id: "chat", label: "智能问数", icon: "chat", tag: "AI" },
+    ],
+  },
+  {
+    title: "语义与资产",
+    items: [
+      { id: "catalog", label: "数据目录", icon: "database" },
+      { id: "metrics", label: "指标口径", icon: "book" },
+    ],
+  },
+  {
+    title: "平台治理",
+    items: [{ id: "admin", label: "控制面管理", icon: "shield" }],
+  },
 ];
+
 const generateId = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
 
 export default function ChatWindow({
@@ -78,7 +93,7 @@ export default function ChatWindow({
     () => ({
       id: "default",
       name: "默认电商演示工作空间",
-      description: "订单、商品、用户、流量和库存，连接完整电商业务视角。",
+      description: "订单、商品、用户、流量与库存全链路建模，支持指标查询与多维归因诊断。",
       default_dialect: "postgres",
       strict_privacy_mode: false,
       table_count: initialTables.length,
@@ -220,9 +235,11 @@ export default function ChatWindow({
   useEffect(() => {
     if (view === "chat") endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, view]);
+
   useEffect(() => {
     if (view !== "chat") window.scrollTo({ top: 0, behavior: "auto" });
   }, [view]);
+
   useEffect(
     () => () => {
       abortRef.current?.abort();
@@ -230,6 +247,7 @@ export default function ChatWindow({
     },
     []
   );
+
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), 2800);
@@ -415,139 +433,183 @@ export default function ChatWindow({
   }
 
   const titles: Record<View, [string, string]> = {
-    overview: ["分析总览", `当前空间：${activeWorkspace.name} · 让每个业务判断都有数据支撑。`],
-    chat: ["智能问数", `当前空间：${activeWorkspace.name} · 用业务语言提问，让分析自然发生。`],
-    catalog: ["数据目录", `当前空间：${activeWorkspace.name} · 了解业务表结构与逻辑关联。`],
-    metrics: ["指标口径", `当前空间：${activeWorkspace.name} · 统一业务定义，消除口径分歧。`],
-    admin: ["控制面管理", `管理「${activeWorkspace.name}」的数据源、AST 强权限策略与 Golden SQL 飞轮。`],
+    overview: ["分析总览", `空间「${activeWorkspace.name}」的经营归因洞察与数据资产概览`],
+    chat: ["智能问数", `基于「${activeWorkspace.name}」语义层与只读数据源的自然语言分析工作台`],
+    catalog: ["数据目录", `浏览「${activeWorkspace.name}」已建模的业务表结构、字段类型与业务含义`],
+    metrics: ["指标口径", `统一「${activeWorkspace.name}」的核心业务指标定义与标准 SQL 计算逻辑`],
+    admin: ["控制面管理", `管理「${activeWorkspace.name}」的多数据源、AST 强权限策略与 Golden SQL 飞轮`],
   };
   const subtitle = titles[view];
+
+  const normalizedFilter = filter.trim().toLowerCase();
   const visibleTables = tables.filter((t) =>
+    !normalizedFilter ||
     (t.table + t.description + t.columns.map((c) => c.name + c.description).join(""))
       .toLowerCase()
-      .includes(filter.toLowerCase())
+      .includes(normalizedFilter)
+  );
+  const visibleMetrics = metrics.filter((m) =>
+    !normalizedFilter ||
+    (m.name + m.description + m.aliases.join(" ") + m.tables.join(" "))
+      .toLowerCase()
+      .includes(normalizedFilter)
   );
 
   return (
     <div className={embedMode ? "app-shell app-shell--embed" : "app-shell"}>
       {!embedMode && (
         <aside className="sidebar">
-          <a className="brand" href="/" aria-label="DataPilot 首页">
-            <BrandMark />
-            <span>
-              DataPilot<small>DATA INTELLIGENCE</small>
-            </span>
-          </a>
-          <WorkspaceSwitcher
-            workspaces={workspaces}
-            activeWorkspace={activeWorkspace}
-            onSelect={handleSelectWorkspace}
-            onCreate={handleCreateWorkspace}
-            onNavigate={(nextView) => {
-              setView(nextView);
-              setFilter("");
-            }}
-          />
-          <button className="new-analysis" onClick={newConversation} disabled={isSending}>
-            <Icon name="plus" size={18} />
-            发起新分析<span>↗</span>
-          </button>
-          <div className="nav-caption">工作空间</div>
-          <nav className="main-nav" aria-label="工作空间">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                aria-label={item.label}
-                title={item.label}
-                aria-current={view === item.id ? "page" : undefined}
-                className={view === item.id ? "nav-item active" : "nav-item"}
-                onClick={() => {
-                  setView(item.id);
-                  setFilter("");
-                }}
-              >
-                <Icon name={item.icon} size={19} />
-                <span>{item.label}</span>
-                {item.id === "chat" && <span className="nav-tag">AI</span>}
-                {view === item.id && <i />}
-              </button>
-            ))}
-          </nav>
-          <div className="sidebar-context">
-            <div className="nav-caption">
-              当前会话 <span>{activeWorkspace.id}</span>
-            </div>
-            {messages
-              .filter((m) => m.role === "user")
-              .slice(-3)
-              .reverse()
-              .map((m) => (
-                <button key={m.id} onClick={() => setView("chat")} className="recent-item">
-                  <Icon name="chat" size={14} />
-                  <span>{m.content}</span>
-                </button>
-              ))}
-            {!messages.length && <p className="no-history">新的洞察，从第一个问题开始</p>}
+          <div className="sidebar-header">
+            <a className="brand" href="/" aria-label="DataPilot 首页">
+              <BrandMark />
+              <span className="brand-text">
+                <span className="brand-name">DataPilot</span>
+                <span className="brand-sub">ENTERPRISE BI</span>
+              </span>
+            </a>
           </div>
+
+          <div className="sidebar-body">
+            <WorkspaceSwitcher
+              workspaces={workspaces}
+              activeWorkspace={activeWorkspace}
+              onSelect={handleSelectWorkspace}
+              onCreate={handleCreateWorkspace}
+              onNavigate={(nextView) => {
+                setView(nextView);
+                setFilter("");
+              }}
+            />
+
+            <button className="new-analysis" onClick={newConversation} disabled={isSending} title="新建分析对话">
+              <Icon name="plus" size={16} />
+              <span className="new-analysis-text">新建分析对话</span>
+              <span className="new-analysis-kbd">↗</span>
+            </button>
+
+            {navGroups.map((group) => (
+              <div className="nav-group" key={group.title}>
+                <div className="nav-caption">{group.title}</div>
+                <nav className="main-nav" aria-label={group.title}>
+                  {group.items.map((item) => (
+                    <button
+                      key={item.id}
+                      aria-label={item.label}
+                      title={item.label}
+                      aria-current={view === item.id ? "page" : undefined}
+                      className={view === item.id ? "nav-item active" : "nav-item"}
+                      onClick={() => {
+                        setView(item.id);
+                        setFilter("");
+                      }}
+                    >
+                      <Icon name={item.icon} size={17} />
+                      <span>{item.label}</span>
+                      {item.tag && <span className="nav-tag">{item.tag}</span>}
+                    </button>
+                  ))}
+                </nav>
+              </div>
+            ))}
+
+            <div className="sidebar-context">
+              <div className="nav-caption">
+                当前会话 <span>{activeWorkspace.id}</span>
+              </div>
+              {messages
+                .filter((m) => m.role === "user")
+                .slice(-4)
+                .reverse()
+                .map((m) => (
+                  <button
+                    key={m.id}
+                    onClick={() => setView("chat")}
+                    className="recent-item"
+                    title={m.content}
+                  >
+                    <Icon name="chat" size={13} />
+                    <span>{m.content}</span>
+                  </button>
+                ))}
+              {!messages.length && <p className="no-history">暂无提问记录，发起新对话开始分析</p>}
+            </div>
+          </div>
+
           <div className="sidebar-bottom">
             <div className="connection-card">
-              <span className={health === "online" ? "status-dot" : "status-dot status-dot--muted"} />
+              <span
+                className={
+                  health === "online"
+                    ? "status-dot"
+                    : health === "offline"
+                      ? "status-dot status-dot--danger"
+                      : "status-dot status-dot--muted"
+                }
+              />
               <div>
-                分析服务
+                分析引擎
                 <small>
-                  {health === "online" ? "已连接 · 本地环境" : health === "checking" ? "正在连接…" : "连接不可用"}
+                  {health === "online" ? "运行正常 · 已连接" : health === "checking" ? "正在检测状态…" : "服务连接中断"}
                 </small>
               </div>
-              <Icon name="database" size={17} />
+              <Icon name="database" size={16} />
             </div>
             <div className="profile">
               <span className="profile-avatar">DP</span>
               <div>
-                数据探索者<small>DataPilot Enterprise</small>
+                数据分析师
+                <small>DataPilot Enterprise</small>
               </div>
               <span className="profile-version">v1.0</span>
             </div>
           </div>
         </aside>
       )}
+
       <div className="workspace">
         {!embedMode && (
           <header className="topbar">
             <div className="breadcrumbs">
               <span>{activeWorkspace.name}</span>
-              <Icon name="chevron" size={12} />
+              <Icon name="chevron" size={13} />
               <strong>{subtitle[0]}</strong>
             </div>
             <div className="topbar-right">
               <span className="environment">
-                <span className="status-dot" />
+                <span
+                  className={
+                    health === "online"
+                      ? "status-dot"
+                      : health === "offline"
+                        ? "status-dot status-dot--danger"
+                        : "status-dot status-dot--muted"
+                  }
+                />
                 {activeWorkspace.default_dialect.toUpperCase()}
-                {activeWorkspace.strict_privacy_mode ? " · 零数据出境" : " · 私有化商业版"}
+                {activeWorkspace.strict_privacy_mode ? " · 零数据出境" : " · 私有化企业版"}
               </span>
-              <span className="top-avatar" aria-label={activeWorkspace.name}>
+              <span className="top-avatar" title={activeWorkspace.name} aria-label={activeWorkspace.name}>
                 {(activeWorkspace.name || activeWorkspace.id)[0]?.toUpperCase()}
               </span>
             </div>
           </header>
         )}
+
         <main className={"main-content main-content--" + view}>
           <div className="page-heading">
             <div>
-              <div className="eyebrow">WORKSPACE · {activeWorkspace.id.toUpperCase()}</div>
-              <h1>
-                {subtitle[0]}
-                <span className="heading-dot">.</span>
-              </h1>
+              <div className="eyebrow">WORKSPACE / {activeWorkspace.id.toUpperCase()}</div>
+              <h1>{subtitle[0]}</h1>
               <p>{subtitle[1]}</p>
             </div>
             <div className="page-actions">
               {view === "overview" && activeWorkspaceId === "default" && (
                 <button
-                  className="button button--quiet"
+                  className="button"
                   onClick={() => setRefreshKey((v) => v + 1)}
                   disabled={sampleLoading}
                 >
-                  <Icon name="refresh" size={16} className={sampleLoading ? "spin" : ""} />
+                  <Icon name="refresh" size={15} className={sampleLoading ? "spin" : ""} />
                   刷新分析
                 </button>
               )}
@@ -561,8 +623,14 @@ export default function ChatWindow({
                       : !sample || activeWorkspaceId !== "default"
                   }
                 >
-                  <Icon name="download" size={16} />
+                  <Icon name="download" size={15} />
                   导出报告
+                </button>
+              )}
+              {view === "chat" && messages.length > 0 && (
+                <button className="button button--primary" onClick={newConversation} disabled={isSending}>
+                  <Icon name="plus" size={15} />
+                  新建对话
                 </button>
               )}
             </div>
@@ -573,48 +641,65 @@ export default function ChatWindow({
               <section className="hero-panel">
                 <div className="hero-copy">
                   <span className="hero-kicker">
-                    <span />
-                    {activeWorkspace.name} · 从「发生了什么」到「为什么」
+                    <span className="hero-kicker-dot" />
+                    {activeWorkspace.name} · 智能归因与自助取数
                   </span>
-                  <h2>
-                    数据会说话。
-                    <br />
-                    让洞察走在决策前面<span>↗</span>
-                  </h2>
+                  <h2>从经营指标异动，直达可验证的数据证据链</h2>
                   <p>
-                    {activeWorkspace.description || "问一个问题，连接数据、发现变化，再沿着证据找到下一步方向。"}
+                    {activeWorkspace.description ||
+                      "基于企业级统一语义层与只读 SQL 沙箱，支持自然语言查数、多维贡献拆解与权限行级隔离。"}
                   </p>
                   <div className="hero-cta-row">
-                    <button onClick={() => setView("chat")} className="hero-button">
-                      开启一次数据探索
-                      <Icon name="arrow" size={18} />
+                    <button onClick={() => setView("chat")} className="button button--primary">
+                      <Icon name="chat" size={15} />
+                      开始智能问数
+                    </button>
+                    <button onClick={() => setView("catalog")} className="button">
+                      <Icon name="database" size={15} />
+                      浏览数据目录
                     </button>
                     <button onClick={() => setView("admin")} className="button button--quiet">
                       <Icon name="shield" size={15} />
-                      管理该空间数据源与权限
+                      数据源与权限配置
                     </button>
                   </div>
                 </div>
-                <div className="hero-visual" aria-label="从业务问题连接到数据证据的示意图">
-                  <div className="orbit orbit-one" />
-                  <div className="orbit orbit-two" />
-                  <div className="orbit orbit-three" />
-                  <div className="orbit-center">
-                    <BrandMark />
+
+                <div className="hero-metrics-grid" aria-label="当前工作空间核心资产指标">
+                  <div className="hero-stat-tile">
+                    <div className="hero-stat-top">
+                      <span>已建模业务表</span>
+                      <Icon name="database" size={15} />
+                    </div>
+                    <strong className="hero-stat-value">{tables.length}</strong>
+                    <span className="hero-stat-sub">只读语义层托管</span>
                   </div>
-                  <div className="orbit-node node-one">
-                    <Icon name="database" size={17} />
-                    <span>{tables.length} 张业务表</span>
+                  <div className="hero-stat-tile">
+                    <div className="hero-stat-top">
+                      <span>统一业务指标</span>
+                      <Icon name="book" size={15} />
+                    </div>
+                    <strong className="hero-stat-value">{metrics.length}</strong>
+                    <span className="hero-stat-sub">标准化口径定义</span>
                   </div>
-                  <div className="orbit-node node-two">
-                    <Icon name="target" size={17} />
-                    <span>{metrics.length} 个指标</span>
+                  <div className="hero-stat-tile">
+                    <div className="hero-stat-top">
+                      <span>只读数据源</span>
+                      <Icon name="layers" size={15} />
+                    </div>
+                    <strong className="hero-stat-value">{activeWorkspace.datasource_count}</strong>
+                    <span className="hero-stat-sub">方言：{activeWorkspace.default_dialect.toUpperCase()}</span>
                   </div>
-                  <div className="orbit-node node-three">
-                    <Icon name="check" size={17} />
-                    <span>AST 强隔离</span>
+                  <div className="hero-stat-tile">
+                    <div className="hero-stat-top">
+                      <span>安全治理</span>
+                      <Icon name="shield" size={15} />
+                    </div>
+                    <strong className="hero-stat-value hero-stat-value--sm">AST 强隔离</strong>
+                    <span className="hero-stat-sub">
+                      {activeWorkspace.strict_privacy_mode ? "零数据出境已启用" : "行级策略校验就绪"}
+                    </span>
                   </div>
-                  <span className="visual-caption">{activeWorkspace.id.toUpperCase()}</span>
                 </div>
               </section>
 
@@ -622,33 +707,49 @@ export default function ChatWindow({
                 <>
                   <div className="overview-section-title">
                     <div>
-                      <span className="eyebrow">FEATURED ANALYSIS</span>
-                      <h2>一次变化，一条证据链</h2>
-                      <p>从真实样例数据中，看看 DataPilot 如何拆解业务问题。</p>
+                      <span className="eyebrow">FEATURED ATTRIBUTION</span>
+                      <h2>重点指标归因报告</h2>
+                      <p>基于样例库实时计算的多维贡献拆解、受控二跳下钻与关联业务线索。</p>
                     </div>
                     <span className="sample-label">
-                      <Icon name="database" size={13} />
-                      实时查询样例库
+                      <Icon name="database" size={14} />
+                      实时查询只读样例库
                     </span>
                   </div>
                   <section className="featured-report">
                     <div className="report-heading">
                       <div className="report-heading-title">
                         <span className="report-icon">
-                          <Icon name="target" size={21} />
+                          <Icon name="target" size={20} />
                         </span>
                         <div>
-                          <h3>华东 GMV，为什么下降了？</h3>
+                          <h3>华东地区 GMV 环比下降归因分析</h3>
                           <p>
                             <Icon name="calendar" size={13} />
-                            2026 年 10 月<span>对比 2026 年 9 月</span>
-                            <b>华东地区</b>
+                            2026 年 10 月 <span>对比 2026 年 9 月</span>
+                            <b>分析范围：华东地区</b>
                           </p>
                         </div>
                       </div>
-                      <span className="pill">
-                        <span className={sampleLoading ? "status-dot status-dot--muted" : "status-dot"} />
-                        {sampleLoading ? "正在分析" : sampleError ? "需要重试" : "查询完成"}
+                      <span
+                        className={
+                          sampleError
+                            ? "pill pill--red"
+                            : sampleLoading
+                              ? "pill"
+                              : "pill pill--green"
+                        }
+                      >
+                        <span
+                          className={
+                            sampleError
+                              ? "status-dot status-dot--danger"
+                              : sampleLoading
+                                ? "status-dot status-dot--muted"
+                                : "status-dot"
+                          }
+                        />
+                        {sampleLoading ? "正在分析" : sampleError ? "需要重试" : "已完成校验"}
                       </span>
                     </div>
                     {sampleLoading ? (
@@ -659,14 +760,14 @@ export default function ChatWindow({
                           <i />
                         </div>
                         <div className="skeleton-chart" />
-                        <p>正在连接样例库，核对金额并整理归因证据…</p>
+                        <p>正在连接只读数据源，核对指标金额并整理归因证据…</p>
                       </div>
                     ) : sampleError ? (
                       <div className="sample-error">
-                        <Icon name="info" />
+                        <Icon name="info" size={24} />
                         <h3>暂时无法读取分析结果</h3>
                         <p>{sampleError}</p>
-                        <button className="button" onClick={() => setRefreshKey((v) => v + 1)}>
+                        <button className="button button--primary" onClick={() => setRefreshKey((v) => v + 1)}>
                           重新连接
                         </button>
                       </div>
@@ -679,13 +780,13 @@ export default function ChatWindow({
                 <section className="ws-overview-card">
                   <div className="section-heading">
                     <div>
-                      <h3>{activeWorkspace.name} · 业务域概览</h3>
+                      <h3>{activeWorkspace.name} · 业务域隔离状态</h3>
                       <p>
-                        已隔离语义层、数据源、强权限策略与 Golden SQL 知识库；可直接在「控制面管理」接入真实{" "}
+                        当前工作空间已独立配置语义层、只读数据源、AST 行级权限策略与 Golden SQL 知识库，可在「控制面管理」接入生产{" "}
                         {activeWorkspace.default_dialect.toUpperCase()} 数据库。
                       </p>
                     </div>
-                    <span className="pill">
+                    <span className={activeWorkspace.strict_privacy_mode ? "pill pill--amber" : "pill pill--blue"}>
                       {activeWorkspace.strict_privacy_mode ? "零数据出境已启用" : "标准分析模式"}
                     </span>
                   </div>
@@ -713,10 +814,9 @@ export default function ChatWindow({
               <section className="prompt-section">
                 <div className="section-heading">
                   <div>
-                    <h3>下一次洞察，从这里开始</h3>
-                    <p>基于「{activeWorkspace.name}」的推荐业务问题</p>
+                    <h3>推荐分析场景</h3>
+                    <p>点击以下任意问题，立即进入「{activeWorkspace.name}」智能问数工作台执行分析</p>
                   </div>
-                  <Icon name="spark" size={21} />
                 </div>
                 <div className="prompt-grid">
                   {activePrompts.map((p) => (
@@ -726,15 +826,15 @@ export default function ChatWindow({
                       onClick={() => handleSend(p.text)}
                       disabled={isSending}
                     >
-                      <div>
+                      <div className="prompt-card-top">
                         <span className="prompt-icon">
-                          <Icon name={p.icon} />
+                          <Icon name={p.icon} size={17} />
                         </span>
                         <span className="prompt-tag">{p.tag}</span>
                       </div>
                       <h4>{p.label}</h4>
                       <p>{p.text}</p>
-                      <Icon name="upRight" size={17} className="prompt-arrow" />
+                      <Icon name="upRight" size={16} className="prompt-arrow" />
                     </button>
                   ))}
                 </div>
@@ -752,23 +852,29 @@ export default function ChatWindow({
                     </div>
                     <span className="eyebrow">WORKSPACE · {activeWorkspace.name}</span>
                     <h2>
-                      你有问题，<span>数据有线索。</span>
+                      用业务语言提问，<span>直达数据结论</span>
                     </h2>
                     <p>
-                      当前在「{activeWorkspace.name}」提问（{tables.length} 张表 · {metrics.length} 个指标），也可上传表格、文档或粘贴截图。
+                      当前已接入 {tables.length} 张业务表与 {metrics.length} 个标准指标口径；支持自由查数、归因定位，也可直接上传表格、文档或粘贴截图。
                     </p>
+                    <div className="welcome-capabilities">
+                      <span className="pill">只读 SQL 沙箱校验</span>
+                      <span className="pill">自动图表可视化</span>
+                      <span className="pill">多维归因下钻</span>
+                      <span className="pill">附件与截图解析</span>
+                    </div>
                     <div className="welcome-prompts">
                       {activePrompts.map((p) => (
                         <button key={p.label} onClick={() => handleSend(p.text)}>
-                          <Icon name={p.icon} size={18} />
+                          <Icon name={p.icon} size={17} />
                           <span>{p.text}</span>
-                          <Icon name="arrow" size={16} />
+                          <Icon name="arrow" size={15} />
                         </button>
                       ))}
                     </div>
                     <div className="welcome-hint">
                       <Icon name="info" size={14} />
-                      点击左上角工作空间切换器，可在不同业务域之间一键切换并完全隔离会话与口径。
+                      点击左上角工作空间切换器，可在不同业务域之间一键切换并隔离会话上下文。
                     </div>
                   </div>
                 ) : (
@@ -789,12 +895,13 @@ export default function ChatWindow({
                   disabled={isSending}
                   onSend={handleSend}
                   contextFiles={activeFiles}
+                  workspaceName={activeWorkspace.name}
                   onClearContext={() => setActiveFiles([])}
                   onStop={() => abortRef.current?.abort()}
                 />
                 <p className="composer-note">
-                  <Icon name="shield" size={12} />
-                  当前空间：{activeWorkspace.name} · 只读执行 · 业务结论请结合原始证据判断
+                  <Icon name="shield" size={13} />
+                  当前空间：{activeWorkspace.name} · 只读执行与 AST 策略保护 · 业务决策请结合原始查询证据
                 </p>
               </div>
             </div>
@@ -804,11 +911,11 @@ export default function ChatWindow({
             <>
               <div className="catalog-banner">
                 <span className="catalog-symbol">
-                  <Icon name="database" size={28} />
+                  <Icon name="database" size={24} />
                 </span>
                 <div>
-                  <h2>{activeWorkspace.name} · 数据集</h2>
-                  <p>{activeWorkspace.description || "该业务空间下已建模的只读业务表与逻辑外键。"}</p>
+                  <h2>{activeWorkspace.name} · 业务数据目录</h2>
+                  <p>{activeWorkspace.description || "该业务空间下已建模的只读业务表与字段说明。"}</p>
                 </div>
                 <div className="catalog-total">
                   <strong>{tables.length}</strong>
@@ -818,13 +925,13 @@ export default function ChatWindow({
               <div className="catalog-tools">
                 <div className="section-heading">
                   <h3>
-                    浏览数据结构 <span className="count-label">{tables.length}</span>
+                    数据表结构 <span className="count-label">{visibleTables.length}</span>
                   </h3>
                 </div>
                 <label className="catalog-search">
-                  <Icon name="search" size={16} />
+                  <Icon name="search" size={15} />
                   <input
-                    placeholder="搜索表名、字段或描述"
+                    placeholder="按表名、字段名或业务描述筛选…"
                     aria-label="搜索数据目录"
                     value={filter}
                     onChange={(e) => setFilter(e.target.value)}
@@ -839,26 +946,43 @@ export default function ChatWindow({
                     <details className="table-card" key={t.table}>
                       <summary>
                         <span className="table-symbol">
-                          <Icon name="database" size={17} />
+                          <Icon name="table" size={16} />
                         </span>
                         <div>
                           <h3>{t.table}</h3>
-                          <p>{t.columns.length} 个字段</p>
+                          <p>{t.columns.length} 个字段 · 点击展开字段定义</p>
                         </div>
                         <Icon name="down" size={15} />
                       </summary>
-                      <p>{t.description}</p>
-                      <div className="table-fields">
-                        {t.columns.map((c) => (
-                          <div key={c.name}>
-                            <code>
-                              {c.name}
-                              <small>{c.type}</small>
-                            </code>
-                            <p>{c.description}</p>
-                            {c.values && <span className="field-values">{c.values.join(" · ")}</span>}
-                          </div>
-                        ))}
+                      <p className="table-card-desc">{t.description}</p>
+                      <div className="table-fields-wrap">
+                        <table className="table-fields-table">
+                          <thead>
+                            <tr>
+                              <th>字段名</th>
+                              <th>类型</th>
+                              <th>业务说明</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {t.columns.map((c) => (
+                              <tr key={c.name}>
+                                <td>
+                                  <code>{c.name}</code>
+                                </td>
+                                <td>
+                                  <span className="type-badge">{c.type}</span>
+                                </td>
+                                <td>
+                                  {c.description}
+                                  {c.values && (
+                                    <span className="field-values">枚举：{c.values.join(" / ")}</span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
                       </div>
                     </details>
                   ))}
@@ -876,26 +1000,48 @@ export default function ChatWindow({
             <>
               <div className="catalog-banner">
                 <span className="catalog-symbol">
-                  <Icon name="book" size={28} />
+                  <Icon name="book" size={24} />
                 </span>
                 <div>
-                  <h2>{activeWorkspace.name} · 统一指标口径</h2>
-                  <p>每个指标都绑定明确的业务定义与计算公式，仅作用于当前业务空间。</p>
+                  <h2>{activeWorkspace.name} · 统一指标口径库</h2>
+                  <p>每个指标均绑定标准业务定义、同义词与 SQL 计算口径，消除跨部门统计分歧。</p>
                 </div>
                 <div className="catalog-total">
                   <strong>{metrics.length}</strong>
                   <span>个业务指标</span>
                 </div>
               </div>
-              {!metrics.length ? (
-                <div className="quiet-note">当前业务空间暂未配置指标口径，可通过控制面 API 或管理台添加。</div>
+
+              <div className="catalog-tools">
+                <div className="section-heading">
+                  <h3>
+                    标准指标列表 <span className="count-label">{visibleMetrics.length}</span>
+                  </h3>
+                </div>
+                <label className="catalog-search">
+                  <Icon name="search" size={15} />
+                  <input
+                    placeholder="按指标名称、别名或关联表筛选…"
+                    aria-label="搜索指标口径"
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              {!visibleMetrics.length ? (
+                <div className="quiet-note">
+                  {metrics.length
+                    ? "未找到匹配的业务指标，请尝试其他关键词。"
+                    : "当前业务空间暂未配置指标口径，可通过控制面 API 或管理台添加。"}
+                </div>
               ) : (
                 <div className="metrics-grid">
-                  {metrics.map((metric, index) => (
+                  {visibleMetrics.map((metric, index) => (
                     <article className="definition-card" key={metric.name}>
                       <div className="definition-top">
-                        <span>{String(index + 1).padStart(2, "0")}</span>
-                        <Icon name="layers" size={19} />
+                        <span>M-{String(index + 1).padStart(2, "0")}</span>
+                        <Icon name="layers" size={17} />
                       </div>
                       <h2>{metric.name}</h2>
                       <p>{metric.description}</p>
@@ -907,13 +1053,15 @@ export default function ChatWindow({
                       <details>
                         <summary>
                           <Icon name="code" size={14} />
-                          计算口径
+                          查看 SQL 计算口径
                           <Icon name="down" size={14} />
                         </summary>
-                        <pre className="sql-code">{metric.sql}</pre>
+                        <div className="sql-code-wrap">
+                          <pre className="sql-code">{metric.sql}</pre>
+                        </div>
                       </details>
                       <div className="definition-source">
-                        <Icon name="database" size={12} />
+                        <Icon name="database" size={13} />
                         {metric.tables.join(" · ")}
                       </div>
                     </article>
@@ -935,16 +1083,17 @@ export default function ChatWindow({
             <footer className="workspace-footer">
               <span>
                 <BrandMark small />
-                DataPilot<span>把数据，变成下一步。</span>
+                DataPilot <span>· 企业级智能分析与归因平台</span>
               </span>
               <span>当前空间：{activeWorkspace.name} · DataPilot Enterprise</span>
             </footer>
           )}
         </main>
       </div>
+
       {toast && (
         <div className="toast" role="status">
-          <Icon name="check" size={17} />
+          <Icon name="check" size={16} />
           {toast}
         </div>
       )}

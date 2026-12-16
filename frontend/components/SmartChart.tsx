@@ -21,7 +21,16 @@ interface ChartAnalysis {
 }
 
 const DATE_LIKE_RE = /^\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?/;
-const PALETTE = ["#2563eb", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899", "#14b8a6"];
+const PALETTE = [
+  "#1d4ed8",
+  "#0891b2",
+  "#059669",
+  "#d97706",
+  "#7c3aed",
+  "#db2777",
+  "#4f46e5",
+  "#0d9488",
+];
 
 function toNumber(v: unknown): number | null {
   if (typeof v === "number" && Number.isFinite(v)) return v;
@@ -59,7 +68,6 @@ export function analyzeResultForChart(result: SqlResultData): ChartAnalysis {
     return { canChart: false, labelIndex: 0, labels: [], series: [], recommended: "table", canDonut: false };
   }
 
-  // 如果全部是数值列，默认第 0 列当横轴标签
   if (labelIndex === -1) {
     if (numericCols.length < 2) {
       return { canChart: false, labelIndex: 0, labels: [], series: [], recommended: "table", canDonut: false };
@@ -69,7 +77,8 @@ export function analyzeResultForChart(result: SqlResultData): ChartAnalysis {
   }
 
   const labels = rows.map((r) => String(r[labelIndex] ?? ""));
-  const isTimeSeries = labels.length >= 3 && labels.filter((l) => DATE_LIKE_RE.test(l)).length >= Math.ceil(labels.length * 0.8);
+  const isTimeSeries =
+    labels.length >= 3 && labels.filter((l) => DATE_LIKE_RE.test(l)).length >= Math.ceil(labels.length * 0.8);
   const firstVals = numericCols[0].values;
   const canDonut = labels.length <= 8 && firstVals.every((v) => v >= 0) && firstVals.some((v) => v > 0);
   const recommended: ChartMode = isTimeSeries ? "line" : labels.length <= 20 ? "bar" : "table";
@@ -94,7 +103,6 @@ export function exportResultToCsv(result: SqlResultData, filename = "datapilot-q
     result.columns.map(escape).join(","),
     ...result.rows.map((row) => row.map(escape).join(",")),
   ];
-  // UTF-8 BOM 确保 Windows Excel 直接打开不乱码
   const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -125,17 +133,17 @@ export default function SmartChart({
     return { min, max, span, total };
   }, [activeSeries]);
 
-  const width = 640;
-  const height = 240;
-  const pad = { top: 20, right: 20, bottom: 44, left: 60 };
+  const width = 660;
+  const height = 248;
+  const pad = { top: 20, right: 20, bottom: 42, left: 64 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
 
   if (mode === "donut") {
-    const cx = 130;
-    const cy = 115;
-    const r = 78;
-    const innerR = 46;
+    const cx = 110;
+    const cy = 110;
+    const r = 82;
+    const innerR = 50;
     let angle = -Math.PI / 2;
     const slices = activeSeries.values.map((val, idx) => {
       const ratio = Math.max(0, val) / stats.total;
@@ -161,13 +169,13 @@ export default function SmartChart({
 
     return (
       <div className="smart-chart smart-chart--donut">
-        <svg viewBox="0 0 260 230" className="smart-chart-svg smart-chart-svg--donut" role="img" aria-label={activeSeries.name}>
+        <svg viewBox="0 0 220 220" className="smart-chart-svg smart-chart-svg--donut" role="img" aria-label={activeSeries.name}>
           {slices.map((slice, idx) => (
             <path
               key={idx}
               d={slice.d}
               fill={slice.color}
-              opacity={hovered === null || hovered === idx ? 0.92 : 0.35}
+              opacity={hovered === null || hovered === idx ? 0.94 : 0.32}
               onMouseEnter={() => setHovered(idx)}
               onMouseLeave={() => setHovered(null)}
             />
@@ -202,22 +210,43 @@ export default function SmartChart({
   const count = analysis.labels.length;
   const stepX = plotW / Math.max(count, 1);
 
+  const linePoints = activeSeries.values.map((val, idx) => {
+    const x = pad.left + (count === 1 ? plotW / 2 : (idx / (count - 1)) * plotW);
+    const y = pad.top + ((stats.max - val) / stats.span) * plotH;
+    return { x, y };
+  });
+
+  const areaPath =
+    mode === "line" && linePoints.length > 1
+      ? `M ${linePoints[0].x},${zeroY} ` +
+        linePoints.map((pt) => `L ${pt.x},${pt.y}`).join(" ") +
+        ` L ${linePoints[linePoints.length - 1].x},${zeroY} Z`
+      : "";
+
   return (
     <div className="smart-chart">
       {hovered !== null && (
         <div className="smart-chart-tooltip">
           <strong>{analysis.labels[hovered]}</strong>
-          <span>{activeSeries.name}：{formatCompact(activeSeries.values[hovered])}</span>
+          <span>
+            {activeSeries.name}：{formatCompact(activeSeries.values[hovered])}
+          </span>
         </div>
       )}
       <svg viewBox={`0 0 ${width} ${height}`} className="smart-chart-svg" role="img" aria-label={activeSeries.name}>
+        <defs>
+          <linearGradient id="dp-line-area" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#2563eb" stopOpacity="0.16" />
+            <stop offset="100%" stopColor="#2563eb" stopOpacity="0.01" />
+          </linearGradient>
+        </defs>
         {[0, 0.25, 0.5, 0.75, 1].map((t) => {
           const y = pad.top + t * plotH;
           const v = stats.max - t * stats.span;
           return (
             <g key={t}>
               <line x1={pad.left} y1={y} x2={width - pad.right} y2={y} className="chart-grid" />
-              <text x={pad.left - 8} y={y + 4} textAnchor="end" className="chart-axis-text">
+              <text x={pad.left - 10} y={y + 4} textAnchor="end" className="chart-axis-text">
                 {formatCompact(v)}
               </text>
             </g>
@@ -227,7 +256,7 @@ export default function SmartChart({
 
         {mode === "bar" &&
           activeSeries.values.map((val, idx) => {
-            const barW = Math.max(8, Math.min(36, stepX * 0.62));
+            const barW = Math.max(10, Math.min(38, stepX * 0.58));
             const x = pad.left + idx * stepX + (stepX - barW) / 2;
             const yVal = pad.top + ((stats.max - val) / stats.span) * plotH;
             const y = Math.min(yVal, zeroY);
@@ -244,8 +273,8 @@ export default function SmartChart({
                   width={barW}
                   height={h}
                   rx={4}
-                  fill={val >= 0 ? "#2563eb" : "#ef4444"}
-                  opacity={hovered === null || hovered === idx ? 0.9 : 0.45}
+                  fill={val >= 0 ? "#1d4ed8" : "#dc2626"}
+                  opacity={hovered === null || hovered === idx ? 0.92 : 0.38}
                 />
                 {(count <= 10 || idx % Math.ceil(count / 8) === 0) && (
                   <text
@@ -263,38 +292,36 @@ export default function SmartChart({
 
         {mode === "line" && (
           <>
+            {areaPath && <path d={areaPath} fill="url(#dp-line-area)" />}
             <polyline
               fill="none"
-              stroke="#2563eb"
-              strokeWidth={2.5}
+              stroke="#1d4ed8"
+              strokeWidth={2.25}
               strokeLinejoin="round"
               strokeLinecap="round"
-              points={activeSeries.values
-                .map((val, idx) => {
-                  const x = pad.left + (count === 1 ? plotW / 2 : (idx / (count - 1)) * plotW);
-                  const y = pad.top + ((stats.max - val) / stats.span) * plotH;
-                  return `${x},${y}`;
-                })
-                .join(" ")}
+              points={linePoints.map((pt) => `${pt.x},${pt.y}`).join(" ")}
             />
-            {activeSeries.values.map((val, idx) => {
-              const x = pad.left + (count === 1 ? plotW / 2 : (idx / (count - 1)) * plotW);
-              const y = pad.top + ((stats.max - val) / stats.span) * plotH;
-              return (
-                <g
-                  key={idx}
-                  onMouseEnter={() => setHovered(idx)}
-                  onMouseLeave={() => setHovered(null)}
-                >
-                  <circle cx={x} cy={y} r={hovered === idx ? 5.5 : 3.5} fill="#2563eb" stroke="#fff" strokeWidth={1.5} />
-                  {(count <= 8 || idx % Math.ceil(count / 7) === 0 || idx === count - 1) && (
-                    <text x={x} y={height - 14} textAnchor="middle" className="chart-axis-text">
-                      {analysis.labels[idx].slice(-5)}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
+            {linePoints.map((pt, idx) => (
+              <g
+                key={idx}
+                onMouseEnter={() => setHovered(idx)}
+                onMouseLeave={() => setHovered(null)}
+              >
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={hovered === idx ? 5.5 : 3.5}
+                  fill="#1d4ed8"
+                  stroke="#ffffff"
+                  strokeWidth={2}
+                />
+                {(count <= 8 || idx % Math.ceil(count / 7) === 0 || idx === count - 1) && (
+                  <text x={pt.x} y={height - 14} textAnchor="middle" className="chart-axis-text">
+                    {analysis.labels[idx].slice(-5)}
+                  </text>
+                )}
+              </g>
+            ))}
           </>
         )}
       </svg>

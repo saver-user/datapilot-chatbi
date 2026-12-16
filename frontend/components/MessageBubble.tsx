@@ -16,6 +16,7 @@ interface MessageBubbleProps {
 
 export default function MessageBubble({ message, onClarify, onFeedback }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
+  const [sqlCopied, setSqlCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
   const [showDownForm, setShowDownForm] = useState(false);
   const [downComment, setDownComment] = useState("");
@@ -29,6 +30,14 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
     } catch {
       setCopyError(true);
     }
+  }
+
+  async function copySql(sql: string) {
+    try {
+      await navigator.clipboard.writeText(sql);
+      setSqlCopied(true);
+      setTimeout(() => setSqlCopied(false), 1800);
+    } catch {}
   }
 
   async function sendFb(rating: "up" | "down", comment = "") {
@@ -55,7 +64,7 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
                   {file.previewUrl ? (
                     <img src={file.previewUrl} alt={file.name} />
                   ) : (
-                    <Icon name={file.kind === "table" ? "grid" : "file"} size={19} />
+                    <Icon name={file.kind === "table" ? "table" : "file"} size={18} />
                   )}
                   <div>
                     <strong>{file.name}</strong>
@@ -76,7 +85,9 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
       <div className="assistant-heading">
         <BrandMark small />
         <strong>DataPilot</strong>
-        <span>{message.pending ? "正在分析" : message.error ? "需要留意" : "分析完成"}</span>
+        <span className="assistant-status">
+          {message.pending ? "正在分析" : message.error ? "执行中断" : "分析完成"}
+        </span>
         {!message.pending && !message.error && <Icon name="check" size={14} className="positive" />}
       </div>
 
@@ -84,7 +95,7 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
         <details className="attachment-sources">
           <summary>
             <Icon name="paperclip" size={15} />
-            已读取 {message.sources.length} 个附件
+            已解析 {message.sources.length} 个附件来源
             <Icon name="down" size={14} />
           </summary>
           <div>
@@ -131,8 +142,8 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
             {message.status || "正在查询和分析数据"}
             <p>
               {message.status
-                ? "实时推送 Agent 执行进度，可随时点击停止"
-                : "核对指标口径，整理可验证的分析结果"}
+                ? "实时推送 Agent 执行节点进度，可随时点击停止"
+                : "正在检索指标口径、校验只读 SQL 并汇总分析结果"}
             </p>
           </div>
         </div>
@@ -140,9 +151,9 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
         <>
           {message.error && (
             <div className="error-box" role="alert">
-              <Icon name="info" />
+              <Icon name="info" size={18} />
               <div>
-                <strong>这次分析没有完成</strong>
+                <strong>本次分析未能完成</strong>
                 <p>{message.error}</p>
               </div>
             </div>
@@ -153,8 +164,9 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
               <AttributionReportView report={message.attribution} compact />
               <details className="narrative-details">
                 <summary>
-                  查看完整文字结论
-                  <Icon name="down" size={15} />
+                  <Icon name="file" size={15} />
+                  查看完整文字分析结论
+                  <Icon name="down" size={14} />
                 </summary>
                 <AnswerContent text={message.content} />
               </details>
@@ -181,19 +193,30 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
           {message.sql && (
             <details className="query-details">
               <summary>
-                <Icon name="code" size={16} />
-                {message.sources?.length ? "查看附件计算 SQL" : "查看 SQL"}
+                <Icon name="code" size={15} />
+                {message.sources?.length ? "查看附件计算 SQL" : "查看生成的只读 SQL"}
                 <Icon name="down" size={14} />
               </summary>
-              <pre className="sql-code">{message.sql}</pre>
+              <div className="sql-code-wrap">
+                <button
+                  type="button"
+                  className="sql-copy-btn"
+                  onClick={() => void copySql(message.sql!)}
+                >
+                  <Icon name={sqlCopied ? "check" : "copy"} size={12} />
+                  {sqlCopied ? "已复制" : "复制 SQL"}
+                </button>
+                <pre className="sql-code">{message.sql}</pre>
+              </div>
             </details>
           )}
 
           {message.result && (
             <div className="query-result">
               <div className="result-label">
-                <Icon name="grid" size={15} />
-                查询结果<span>{message.result.rows.length} 行</span>
+                <Icon name="table" size={15} />
+                查询结果明细
+                <span>共 {message.result.rows.length} 行</span>
               </div>
               <SqlResultTable result={message.result} />
             </div>
@@ -202,6 +225,7 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
           {message.retrieval && (
             <div className="retrieval-tags">
               <Icon name="database" size={13} />
+              引用数据表：
               {message.retrieval.tables.map((t) => (
                 <span key={t}>{t}</span>
               ))}
@@ -211,8 +235,8 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
           {!!message.trace?.length && (
             <details className="query-details trace-details">
               <summary>
-                <Icon name="target" size={16} />
-                Agent 执行追踪 · {message.trace.length} 步 /{" "}
+                <Icon name="target" size={15} />
+                Agent 执行追踪 · {message.trace.length} 个步骤 /{" "}
                 {message.trace.reduce((sum, step) => sum + step.duration_ms, 0).toFixed(0)} ms
                 <Icon name="down" size={14} />
               </summary>
@@ -229,8 +253,8 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
                       {step.status === "error" ? "失败" : "完成"}
                     </span>
                     <strong>{step.node}</strong>
-                    <span>{step.duration_ms.toFixed(2)} ms</span>
                     {step.detail && <small>{step.detail}</small>}
+                    <span>{step.duration_ms.toFixed(1)} ms</span>
                   </div>
                 ))}
               </div>
@@ -251,7 +275,8 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
                     disabled={submittingFb || !!message.feedback}
                     onClick={() => sendFb("up")}
                   >
-                    👍 {message.feedback === "up" ? "已确认准确" : "准确"}
+                    <Icon name="thumbsUp" size={13} />
+                    {message.feedback === "up" ? "已确认准确" : "结论准确"}
                   </button>
                   <button
                     type="button"
@@ -259,7 +284,8 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
                     disabled={submittingFb || !!message.feedback}
                     onClick={() => setShowDownForm((v) => !v)}
                   >
-                    👎 {message.feedback === "down" ? "已提交校准队列" : "口径纠偏"}
+                    <Icon name="thumbsDown" size={13} />
+                    {message.feedback === "down" ? "已提交校准队列" : "口径纠偏"}
                   </button>
                 </>
               )}
@@ -276,7 +302,7 @@ export default function MessageBubble({ message, onClarify, onFeedback }: Messag
               />
               <button
                 type="button"
-                className="button"
+                className="button button--primary"
                 disabled={submittingFb}
                 onClick={() => sendFb("down", downComment)}
               >

@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import type { SqlResultData } from "@/lib/types";
+import Icon from "./Icon";
 import SmartChart, {
   analyzeResultForChart,
   exportResultToCsv,
@@ -37,6 +38,7 @@ export default function SqlResultTable({ result, compact = false }: SqlResultTab
               className={mode === "table" ? "active" : ""}
               onClick={() => setMode("table")}
             >
+              <Icon name="table" size={13} />
               表格
             </button>
             {analysis.canChart && (
@@ -46,6 +48,7 @@ export default function SqlResultTable({ result, compact = false }: SqlResultTab
                   className={mode === "bar" ? "active" : ""}
                   onClick={() => setMode("bar")}
                 >
+                  <Icon name="barChart" size={13} />
                   柱状图
                 </button>
                 <button
@@ -53,6 +56,7 @@ export default function SqlResultTable({ result, compact = false }: SqlResultTab
                   className={mode === "line" ? "active" : ""}
                   onClick={() => setMode("line")}
                 >
+                  <Icon name="chart" size={13} />
                   折线图
                 </button>
                 {analysis.canDonut && (
@@ -61,6 +65,7 @@ export default function SqlResultTable({ result, compact = false }: SqlResultTab
                     className={mode === "donut" ? "active" : ""}
                     onClick={() => setMode("donut")}
                   >
+                    <Icon name="pieChart" size={13} />
                     环形图
                   </button>
                 )}
@@ -87,6 +92,7 @@ export default function SqlResultTable({ result, compact = false }: SqlResultTab
               className="csv-export-btn"
               onClick={() => exportResultToCsv(result)}
             >
+              <Icon name="download" size={13} />
               导出 CSV
             </button>
           </div>

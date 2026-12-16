@@ -177,9 +177,12 @@ export default function AdminConsole({
   return (
     <div className="admin-console">
       <div className="admin-ws-banner">
-        <span>当前管理工作空间：<strong>{workspaceName}</strong> <code>{workspaceId}</code></span>
-        <small>数据源、AST 强权限与 Golden SQL 均按工作空间严格隔离</small>
+        <span>
+          当前治理工作空间：<strong>{workspaceName}</strong> <code>{workspaceId}</code>
+        </span>
+        <small>数据源连接凭证、AST 行列级策略与 Golden SQL 均按工作空间严格隔离</small>
       </div>
+
       <div className="admin-toolbar">
         <div className="admin-tabs" role="tablist">
           <button
@@ -213,13 +216,17 @@ export default function AdminConsole({
         </div>
 
         <div className="admin-key-bar">
-          <input
-            type="password"
-            placeholder="管理密钥 X-Admin-Key（若已启用）"
-            value={adminKey}
-            onChange={(e) => setAdminKey(e.target.value)}
-          />
-          <button type="button" className="button button--quiet" onClick={loadAll} disabled={loading}>
+          <label className="admin-key-input-wrap">
+            <Icon name="key" size={14} />
+            <input
+              type="password"
+              aria-label="管理密钥 X-Admin-Key"
+              placeholder="管理密钥 X-Admin-Key（若已启用）"
+              value={adminKey}
+              onChange={(e) => setAdminKey(e.target.value)}
+            />
+          </label>
+          <button type="button" className="button" onClick={loadAll} disabled={loading}>
             <Icon name="refresh" size={14} className={loading ? "spin" : ""} />
             刷新
           </button>
@@ -228,7 +235,7 @@ export default function AdminConsole({
 
       {error && (
         <div className="error-box" role="alert">
-          <Icon name="info" />
+          <Icon name="info" size={18} />
           <div>
             <strong>无法访问控制面接口</strong>
             <p>{error}</p>
@@ -236,58 +243,97 @@ export default function AdminConsole({
         </div>
       )}
 
-      {tab === "status" && status && (
+      {tab === "status" && (
+        status ? (
         <div className="admin-grid">
           <article className="admin-card">
-            <span className="eyebrow">SESSION BACKEND</span>
-            <h3>会话存储：{status.session_backend.toUpperCase()}</h3>
-            <p>私有化多副本部署建议设置 SESSION_BACKEND=redis，确保水平扩容不丢多轮上下文。</p>
+            <div className="admin-card-head">
+              <span className="eyebrow">SESSION BACKEND</span>
+              <span className="pill pill--blue">{status.session_backend.toUpperCase()}</span>
+            </div>
+            <h3>多轮会话存储引擎</h3>
+            <p>私有化多副本部署建议配置 SESSION_BACKEND=redis，确保水平扩容不丢失多轮分析上下文。</p>
           </article>
+
           <article className="admin-card">
-            <span className="eyebrow">PRIVACY GOVERNANCE</span>
-            <h3>零数据出境：{status.strict_privacy_mode ? "已开启" : "未开启"}</h3>
-            <p>开启 STRICT_PRIVACY_MODE 后，查询结果行绝不发送给外部大模型，改用本地确定性摘要。</p>
+            <div className="admin-card-head">
+              <span className="eyebrow">PRIVACY GOVERNANCE</span>
+              <span className={status.strict_privacy_mode ? "pill pill--green" : "pill"}>
+                {status.strict_privacy_mode ? "已启用" : "未启用"}
+              </span>
+            </div>
+            <h3>零数据出境模式</h3>
+            <p>启用 STRICT_PRIVACY_MODE 后，明细结果行不会发送至外部大模型，自动切换为本地确定性摘要。</p>
           </article>
+
           <article className="admin-card">
-            <span className="eyebrow">ROW-LEVEL SECURITY</span>
-            <h3>AST 强行级隔离：{status.enforce_row_level_policy ? "全局强制" : "按策略触发"}</h3>
-            <p>控制面配置的策略始终通过 sqlglot 派生表包装强制生效，抵御 OR 1=1 与子查询绕过。</p>
+            <div className="admin-card-head">
+              <span className="eyebrow">ROW-LEVEL SECURITY</span>
+              <span className={status.enforce_row_level_policy ? "pill pill--green" : "pill pill--blue"}>
+                {status.enforce_row_level_policy ? "全局强制" : "按策略触发"}
+              </span>
+            </div>
+            <h3>AST 强行级与列级隔离</h3>
+            <p>控制面配置的策略通过 sqlglot 派生表改写强制注入，从语法树层抵御 OR 1=1 与子查询越权。</p>
           </article>
+
           <article className="admin-card">
-            <span className="eyebrow">SUPPORTED DIALECTS</span>
+            <div className="admin-card-head">
+              <span className="eyebrow">SUPPORTED DIALECTS</span>
+              <span className="pill">{status.supported_dialects.length} 种方言</span>
+            </div>
             <h3>跨方言只读连接器</h3>
             <p>{status.supported_dialects.join(" · ")}</p>
           </article>
+
           {status.license && (
             <article className="admin-card">
-              <span className="eyebrow">ENTERPRISE LICENSE</span>
-              <h3>
-                离线授权：{status.license.edition.toUpperCase()} ·{" "}
-                {status.license.valid ? "有效" : "异常"}
-              </h3>
+              <div className="admin-card-head">
+                <span className="eyebrow">ENTERPRISE LICENSE</span>
+                <span className={status.license.valid ? "pill pill--green" : "pill pill--red"}>
+                  {status.license.valid ? "授权有效" : "授权异常"}
+                </span>
+              </div>
+              <h3>离线授权 · {status.license.edition.toUpperCase()}</h3>
               <p>
-                客户：{status.license.customer || "本地演示"} ·{" "}
+                授权主体：{status.license.customer || "本地演示环境"} ·{" "}
                 {status.license.enforced
                   ? `剩余 ${status.license.days_remaining ?? 0} 天 · 数据源上限 ${status.license.max_datasources ?? "-"}`
-                  : "当前未开启强制授权（LICENSE_ENFORCED=false）"}
+                  : "当前未开启强制授权校验（LICENSE_ENFORCED=false）"}
               </p>
             </article>
           )}
+
           <article className="admin-card">
-            <span className="eyebrow">EMBED & IM BOT</span>
-            <h3>iframe 嵌入与企业 IM 接入</h3>
+            <div className="admin-card-head">
+              <span className="eyebrow">EMBED & IM BOT</span>
+              <span className="pill pill--blue">企业集成</span>
+            </div>
+            <h3>门户嵌入与 IM 机器人</h3>
             <p>
-              门户嵌入地址：<code>/?embed=1</code>；IM Webhook：
-              <code>POST /api/integrations/im/feishu|dingtalk|wecom</code>
+              iframe 嵌入地址：<code>/?embed=1</code>
+              <br />
+              IM Webhook：<code>POST /api/integrations/im/feishu|dingtalk|wecom</code>
             </p>
           </article>
         </div>
+        ) : (
+          !error && (
+            <div className="quiet-note">
+              {loading ? "正在加载控制面系统与隐私配置…" : "暂未读取到控制面系统状态，请点击右上角刷新重试。"}
+            </div>
+          )
+        )
       )}
 
       {tab === "datasources" && (
         <div className="admin-split">
           <section className="admin-panel">
-            <h3>已注册只读数据源</h3>
+            <div className="admin-panel-head">
+              <h3>已注册只读数据源</h3>
+              <span className="pill">{datasources.length} 个连接</span>
+            </div>
+            {!datasources.length && <p className="quiet-note">当前工作空间暂无已注册的自定义只读数据源。</p>}
             {datasources.map((ds) => (
               <div className="admin-list-item" key={ds.id}>
                 <div>
@@ -300,7 +346,7 @@ export default function AdminConsole({
                 </div>
                 <button
                   type="button"
-                  className="button button--quiet"
+                  className="button button--sm"
                   onClick={() => handleTestDatasource(ds.id)}
                 >
                   测试连通
@@ -308,25 +354,56 @@ export default function AdminConsole({
               </div>
             ))}
           </section>
+
           <form className="admin-panel admin-form" onSubmit={handleCreateDatasource}>
-            <h3>新增客户只读数据源（密文存储）</h3>
-            <input placeholder="数据源 ID（如 erp-mysql）" value={dsId} onChange={(e) => setDsId(e.target.value)} required />
-            <input placeholder="展示名称（如 ERP MySQL 备库）" value={dsName} onChange={(e) => setDsName(e.target.value)} required />
-            <select value={dsDialect} onChange={(e) => setDsDialect(e.target.value)}>
-              <option value="postgres">PostgreSQL</option>
-              <option value="mysql">MySQL 8 / MariaDB</option>
-              <option value="doris">Apache Doris</option>
-              <option value="starrocks">StarRocks</option>
-              <option value="duckdb">DuckDB 文件分析</option>
-            </select>
-            <input
-              type="password"
-              placeholder="只读连接串 DSN（落库自动加密）"
-              value={dsDsn}
-              onChange={(e) => setDsDsn(e.target.value)}
-              required
-            />
-            <button type="submit" className="button">
+            <div className="admin-panel-head">
+              <h3>注册只读数据源</h3>
+              <span className="pill pill--green">密文落库</span>
+            </div>
+            <div className="admin-form-row">
+              <div className="form-field">
+                <label htmlFor="ds-id">数据源 ID</label>
+                <input
+                  id="ds-id"
+                  placeholder="如 erp-mysql"
+                  value={dsId}
+                  onChange={(e) => setDsId(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="ds-dialect">数据库方言</label>
+                <select id="ds-dialect" value={dsDialect} onChange={(e) => setDsDialect(e.target.value)}>
+                  <option value="postgres">PostgreSQL</option>
+                  <option value="mysql">MySQL 8 / MariaDB</option>
+                  <option value="doris">Apache Doris</option>
+                  <option value="starrocks">StarRocks</option>
+                  <option value="duckdb">DuckDB 文件分析</option>
+                </select>
+              </div>
+            </div>
+            <div className="form-field">
+              <label htmlFor="ds-name">展示名称</label>
+              <input
+                id="ds-name"
+                placeholder="如 ERP MySQL 只读备库"
+                value={dsName}
+                onChange={(e) => setDsName(e.target.value)}
+                required
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="ds-dsn">只读连接串（DSN）</label>
+              <input
+                id="ds-dsn"
+                type="password"
+                placeholder="输入只读账号 DSN，落库时自动加密存储"
+                value={dsDsn}
+                onChange={(e) => setDsDsn(e.target.value)}
+                required
+              />
+            </div>
+            <button type="submit" className="button button--primary">
               加密注册数据源
             </button>
           </form>
@@ -336,7 +413,10 @@ export default function AdminConsole({
       {tab === "policies" && (
         <div className="admin-split">
           <section className="admin-panel">
-            <h3>已生效 AST 强访问策略</h3>
+            <div className="admin-panel-head">
+              <h3>已生效 AST 强访问策略</h3>
+              <span className="pill">{policies.length} 条策略</span>
+            </div>
             {!policies.length && <p className="quiet-note">暂无自定义策略，默认使用工作空间表白名单。</p>}
             {policies.map((p) => (
               <div className="admin-list-item" key={p.id}>
@@ -355,27 +435,92 @@ export default function AdminConsole({
               </div>
             ))}
           </section>
+
           <form className="admin-panel admin-form" onSubmit={handleCreatePolicy}>
-            <h3>配置新行级/列级强权限策略</h3>
-            <input placeholder="策略 ID（如 pol-east）" value={polId} onChange={(e) => setPolId(e.target.value)} required />
-            <div className="admin-form-row">
-              <select value={polSubjectType} onChange={(e) => setPolSubjectType(e.target.value)}>
-                <option value="tenant">租户 (tenant)</option>
-                <option value="role">角色 (role)</option>
-                <option value="user">用户 (user)</option>
-              </select>
-              <input placeholder="主体标识（如 east_branch）" value={polSubjectId} onChange={(e) => setPolSubjectId(e.target.value)} required />
+            <div className="admin-panel-head">
+              <h3>新增行级 / 列级强权限策略</h3>
+              <span className="pill pill--blue">sqlglot AST</span>
             </div>
-            <input placeholder="允许访问表（逗号分隔，留空不收窄）" value={polTables} onChange={(e) => setPolTables(e.target.value)} />
-            <div className="admin-form-row">
-              <input placeholder="行级受控表名" value={polRowTable} onChange={(e) => setPolRowTable(e.target.value)} />
-              <input placeholder="强制 SQL 谓词（如 region_id = 1）" value={polRowExpr} onChange={(e) => setPolRowExpr(e.target.value)} />
+            <div className="form-field">
+              <label htmlFor="pol-id">策略 ID</label>
+              <input
+                id="pol-id"
+                placeholder="如 pol-east-region"
+                value={polId}
+                onChange={(e) => setPolId(e.target.value)}
+                required
+              />
             </div>
             <div className="admin-form-row">
-              <input placeholder="敏感列所在表名" value={polBlockedTable} onChange={(e) => setPolBlockedTable(e.target.value)} />
-              <input placeholder="禁用敏感列（逗号分隔，如 phone,id_card）" value={polBlockedCols} onChange={(e) => setPolBlockedCols(e.target.value)} />
+              <div className="form-field">
+                <label htmlFor="pol-type">授权主体类型</label>
+                <select id="pol-type" value={polSubjectType} onChange={(e) => setPolSubjectType(e.target.value)}>
+                  <option value="tenant">租户 (tenant)</option>
+                  <option value="role">角色 (role)</option>
+                  <option value="user">用户 (user)</option>
+                </select>
+              </div>
+              <div className="form-field">
+                <label htmlFor="pol-subject">主体标识</label>
+                <input
+                  id="pol-subject"
+                  placeholder="如 east_branch"
+                  value={polSubjectId}
+                  onChange={(e) => setPolSubjectId(e.target.value)}
+                  required
+                />
+              </div>
             </div>
-            <button type="submit" className="button">
+            <div className="form-field">
+              <label htmlFor="pol-tables">允许访问表白名单（逗号分隔，留空不收窄）</label>
+              <input
+                id="pol-tables"
+                placeholder="orders, regions"
+                value={polTables}
+                onChange={(e) => setPolTables(e.target.value)}
+              />
+            </div>
+            <div className="admin-form-row">
+              <div className="form-field">
+                <label htmlFor="pol-row-table">行级受控表名</label>
+                <input
+                  id="pol-row-table"
+                  placeholder="orders"
+                  value={polRowTable}
+                  onChange={(e) => setPolRowTable(e.target.value)}
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="pol-row-expr">强制 SQL 过滤谓词</label>
+                <input
+                  id="pol-row-expr"
+                  placeholder="region_id = 1"
+                  value={polRowExpr}
+                  onChange={(e) => setPolRowExpr(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="admin-form-row">
+              <div className="form-field">
+                <label htmlFor="pol-blk-table">敏感列所在表名</label>
+                <input
+                  id="pol-blk-table"
+                  placeholder="users"
+                  value={polBlockedTable}
+                  onChange={(e) => setPolBlockedTable(e.target.value)}
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="pol-blk-cols">禁用敏感列（逗号分隔）</label>
+                <input
+                  id="pol-blk-cols"
+                  placeholder="phone, id_card"
+                  value={polBlockedCols}
+                  onChange={(e) => setPolBlockedCols(e.target.value)}
+                />
+              </div>
+            </div>
+            <button type="submit" className="button button--primary">
               保存并立即强制生效
             </button>
           </form>
@@ -385,13 +530,20 @@ export default function AdminConsole({
       {tab === "flywheel" && (
         <div className="admin-split">
           <section className="admin-panel">
-            <h3>点踩待校准队列 ({pendingCount})</h3>
-            {!feedbacks.length && <p className="quiet-note">暂无用户反馈记录；在「智能问数」点击 👎 口径纠偏后会出现在这里。</p>}
+            <div className="admin-panel-head">
+              <h3>点踩待校准队列</h3>
+              <span className={pendingCount > 0 ? "pill pill--amber" : "pill"}>
+                {pendingCount} 条待处理
+              </span>
+            </div>
+            {!feedbacks.length && (
+              <p className="quiet-note">暂无用户反馈记录；在「智能问数」点击「口径纠偏」后会进入此队列。</p>
+            )}
             {feedbacks.map((fb) => (
               <div className="admin-feedback-card" key={fb.id}>
                 <div className="admin-fb-head">
-                  <span className={fb.rating === "down" ? "pill pill--amber" : "pill"}>
-                    {fb.rating === "down" ? "👎 待校准" : "👍 准确"} · {fb.status}
+                  <span className={fb.rating === "down" ? "pill pill--amber" : "pill pill--green"}>
+                    {fb.rating === "down" ? "待校准" : "准确"} · {fb.status}
                   </span>
                   <strong>{fb.question}</strong>
                 </div>
@@ -406,7 +558,7 @@ export default function AdminConsole({
                     />
                     <button
                       type="button"
-                      className="button"
+                      className="button button--primary"
                       onClick={() => handleApproveFeedback(fb)}
                     >
                       安全校验并入库 Golden SQL
@@ -416,16 +568,22 @@ export default function AdminConsole({
               </div>
             ))}
           </section>
+
           <section className="admin-panel">
-            <h3>已生效 Golden SQL 知识库 ({goldens.length})</h3>
+            <div className="admin-panel-head">
+              <h3>已生效 Golden SQL 知识库</h3>
+              <span className="pill pill--green">{goldens.length} 条标准口径</span>
+            </div>
             {!goldens.length && (
-              <p className="quiet-note">入库后的标准问答会自动作为 Few-shot 注入后续相似问题的 SQL 生成上下文。</p>
+              <p className="quiet-note">入库后的标准问答将自动作为 Few-shot 注入后续相似问题的 SQL 生成上下文。</p>
             )}
             {goldens.map((g) => (
               <div className="admin-list-item admin-list-item--stack" key={g.id}>
                 <strong>{g.question}</strong>
                 <pre className="sql-code">{g.sql_text}</pre>
-                <small>审核人：{g.verified_by || "admin"} · ID: {g.id}</small>
+                <small>
+                  审核人：{g.verified_by || "admin"} · ID: {g.id}
+                </small>
               </div>
             ))}
           </section>

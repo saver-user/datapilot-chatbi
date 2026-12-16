@@ -114,14 +114,14 @@ export default function WorkspaceSwitcher({
         aria-label={`切换业务工作空间：当前 ${activeWorkspace.name}`}
         aria-expanded={open}
         aria-controls="workspace-popover"
-        title="点击切换或新建业务工作空间"
+        title={`${activeWorkspace.name} · 点击切换或新建业务空间`}
         onClick={() => setOpen((value) => !value)}
       >
         <span className="workspace-avatar" aria-hidden="true">
           {avatarChar(activeWorkspace)}
         </span>
         <span className="workspace-trigger-copy">
-          {activeWorkspace.name}
+          <span className="workspace-trigger-name">{activeWorkspace.name}</span>
           <small>
             {activeWorkspace.default_dialect.toUpperCase()} · {activeWorkspace.table_count} 表 /{" "}
             {activeWorkspace.metric_count} 指标
@@ -132,12 +132,12 @@ export default function WorkspaceSwitcher({
 
       {open && (
         <section
-          className="workspace-popover workspace-popover--multi"
+          className="workspace-popover"
           id="workspace-popover"
           aria-label="切换业务工作空间"
         >
           <div className="workspace-popover-heading">
-            <span>切换业务工作空间（{workspaces.length}）</span>
+            <span>业务工作空间（{workspaces.length}）</span>
             <button
               type="button"
               className="ws-add-toggle"
@@ -182,7 +182,7 @@ export default function WorkspaceSwitcher({
                 />
                 <span>开启零数据出境（严格隐私模式）</span>
               </label>
-              <button type="submit" className="button" disabled={submitting}>
+              <button type="submit" className="button button--primary" disabled={submitting}>
                 {submitting ? "创建中…" : "创建并切换"}
               </button>
             </form>
@@ -233,7 +233,7 @@ export default function WorkspaceSwitcher({
                 </button>
                 <button type="button" onClick={() => navigate("admin")}>
                   <Icon name="shield" size={15} />
-                  配置该空间数据源与权限
+                  配置数据源与权限
                   <Icon name="chevron" size={13} />
                 </button>
               </div>

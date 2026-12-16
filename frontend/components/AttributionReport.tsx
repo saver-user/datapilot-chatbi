@@ -10,16 +10,16 @@ export const money = (value: number) =>
 
 const stageLabels: Record<string, string> = {
   overview: "指标变化验证",
-  category: "类目贡献",
-  channel: "渠道贡献",
-  inventory: "库存证据",
-  traffic: "流量证据",
-  coverage: "日期覆盖检查",
+  category: "类目贡献拆解",
+  channel: "渠道贡献拆解",
+  inventory: "供应侧库存证据",
+  traffic: "流量侧活跃证据",
+  coverage: "日期覆盖完整性检查",
 };
 
 const defaultDimTitles: Record<string, [string, string]> = {
-  category: ["哪些类目影响了变化？", "按类目拆解净变化"],
-  channel: ["变化主要来自哪里？", "按渠道拆解净变化"],
+  category: ["类目维度贡献拆解", "按商品类目定位净变化主要来源"],
+  channel: ["渠道维度贡献拆解", "按销售渠道定位净变化主要来源"],
 };
 
 export function ContributionChart({
@@ -56,14 +56,16 @@ export function ContributionChart({
             </div>
             <div className="bar-track">
               <span
-                className={row.delta < 0 ? "bar-fill" : "bar-fill bar-fill--positive"}
-                style={{ width: Math.max((Math.abs(row.delta) / max) * 100, 1) + "%" }}
+                className={row.delta < 0 ? "bar-fill bar-fill--negative" : "bar-fill bar-fill--positive"}
+                style={{ width: Math.max((Math.abs(row.delta) / max) * 100, 2) + "%" }}
               />
             </div>
             <div className="bar-caption">
-              {row.contribution_pct === null
-                ? "净变化为零，不计算贡献"
-                : "净变化贡献 " + row.contribution_pct.toFixed(2) + "%"}
+              <span>
+                {row.contribution_pct === null
+                  ? "净变化为零，不计算贡献"
+                  : "净变化贡献 " + row.contribution_pct.toFixed(2) + "%"}
+              </span>
               <span>
                 {row.change_pct === null
                   ? "新增分组"
@@ -84,19 +86,21 @@ export function SummaryMetrics({ report }: { report: Report }) {
     <div className="metric-grid">
       <article className="metric-card">
         <div className="metric-label">
-          当期 {report.metric} <Icon name="chart" size={17} />
+          <span>当期 {report.metric}</span>
+          <Icon name="chart" size={16} />
         </div>
         <div className="metric-value">
           {prefix && <small>{prefix}</small>}
           {money(report.current)}
         </div>
         <div className="metric-foot">
-          {report.period.current_start.slice(0, 7)} · {report.scope || report.region}
+          统计周期：{report.period.current_start.slice(0, 7)} · {report.scope || report.region}
         </div>
       </article>
       <article className="metric-card">
         <div className="metric-label">
-          {report.compare_label || "环比"}变化 <Icon name="trend" size={17} />
+          <span>{report.compare_label || "环比"}变动幅度</span>
+          <Icon name="trend" size={16} />
         </div>
         <div className={report.delta < 0 ? "metric-value negative" : "metric-value positive"}>
           {report.change_pct === null
@@ -105,7 +109,7 @@ export function SummaryMetrics({ report }: { report: Report }) {
           <small>%</small>
         </div>
         <div className="metric-foot">
-          {report.delta < 0 ? "较基期减少" : "较基期增加"}{" "}
+          {report.delta < 0 ? "较基期减少 " : "较基期增加 "}
           <b>
             {prefix}
             {money(Math.abs(report.delta))}
@@ -114,14 +118,15 @@ export function SummaryMetrics({ report }: { report: Report }) {
       </article>
       <article className="metric-card">
         <div className="metric-label">
-          分析基期 <Icon name="calendar" size={17} />
+          <span>对比基期 {report.metric}</span>
+          <Icon name="calendar" size={16} />
         </div>
         <div className="metric-value">
           {prefix && <small>{prefix}</small>}
           {money(report.baseline)}
         </div>
         <div className="metric-foot">
-          {report.period.baseline_start.slice(0, 7)} · 相同指标口径
+          基期周期：{report.period.baseline_start.slice(0, 7)} · 相同指标口径
         </div>
       </article>
     </div>
@@ -136,9 +141,9 @@ export function DrilldownCards({ report }: { report: Report }) {
       <div className="section-heading">
         <div>
           <h3>重点异常分组受控二跳下钻</h3>
-          <p>沿着最大贡献分组继续定位具体拖累对象</p>
+          <p>沿着贡献度最高的异常分组继续下钻，定位核心影响明细</p>
         </div>
-        <span className="pill">自动二跳证据</span>
+        <span className="pill pill--blue">自动二跳证据</span>
       </div>
       <div className="drilldown-grid">
         {report.drilldowns.map((dd) => (
@@ -160,8 +165,8 @@ export function SignalCards({ report }: { report: Report }) {
     <section className="signals">
       <div className="section-heading">
         <div>
-          <h3>发现值得追踪的线索</h3>
-          <p>从变化出发，交叉核查业务证据</p>
+          <h3>关联业务线索核查</h3>
+          <p>交叉核验库存与流量侧同期异动，辅助定位业务根因</p>
         </div>
         <span className="pill pill--amber">相关性线索</span>
       </div>
@@ -170,7 +175,7 @@ export function SignalCards({ report }: { report: Report }) {
           {report.signals.map((signal, index) => (
             <article className="signal-card" key={signal.kind + signal.name + index}>
               <div className="signal-icon">
-                <Icon name={signal.kind === "inventory" ? "box" : "globe"} />
+                <Icon name={signal.kind === "inventory" ? "box" : "globe"} size={17} />
               </div>
               <div>
                 <span className="eyebrow">
@@ -179,20 +184,20 @@ export function SignalCards({ report }: { report: Report }) {
                 </span>
                 <h4>
                   {signal.name}
-                  {signal.kind === "inventory" ? "缺货率上升" : "活跃/流量下降"}
+                  {signal.kind === "inventory" ? " 缺货率上升" : " 活跃/流量下降"}
                 </h4>
                 <p>
                   {signal.baseline_pct !== undefined
                     ? "异常占比从 " +
                       signal.baseline_pct.toFixed(2) +
-                      "% 变化到 " +
+                      "% 变化至 " +
                       (signal.current_pct ?? 0).toFixed(2) +
                       "%。"
                     : "累计指标从 " +
                       (signal.baseline ?? 0).toLocaleString("zh-CN") +
                       " 降至 " +
                       (signal.current ?? 0).toLocaleString("zh-CN") +
-                      "，变化 " +
+                      "，降幅 " +
                       (signal.change_pct ?? 0).toFixed(2) +
                       "%。"}
                 </p>
@@ -205,51 +210,76 @@ export function SignalCards({ report }: { report: Report }) {
           ))}
         </div>
       ) : (
-        <div className="quiet-note">当前关联线索数据中，没有发现与下降方向一致的异常。</div>
+        <div className="quiet-note">当前关联线索数据中，未发现与指标下降方向一致的显著异常。</div>
       )}
       <p className="evidence-note">
         <Icon name="info" size={14} />
-        这些线索尚不能证明因果关系；跨维度贡献不可累加。
+        提示：关联线索仅反映同期相关性，不直接等同于因果关系；不同维度的贡献占比不可跨维度累加。
       </p>
     </section>
   );
 }
 
 export function EvidencePanel({ report }: { report: Report }) {
+  const [copiedStage, setCopiedStage] = useState<string>("");
+
+  async function copySql(stage: string, sql: string) {
+    try {
+      await navigator.clipboard.writeText(sql);
+      setCopiedStage(stage);
+      setTimeout(() => setCopiedStage(""), 1800);
+    } catch {}
+  }
+
   return (
     <div className="evidence-panel">
       <div className="section-heading">
         <div>
-          <h3>每一个结论，都有据可查</h3>
-          <p>在同一只读快照中完成的 {report.evidence.length} 个查询</p>
+          <h3>可审计查询证据链</h3>
+          <p>在同一只读事务快照下顺序执行的 {report.evidence.length} 条标准 SQL</p>
         </div>
-        <span className="pill">
+        <span className="pill pill--green">
           <Icon name="shield" size={13} />
-          {report.policy_applied ? "只读 · 已强制行级隔离" : "只读执行"}
+          {report.policy_applied ? "只读 · 已强制行级隔离" : "只读安全执行"}
         </span>
       </div>
-      {report.evidence.map((step, index) => (
-        <details className="evidence-step" key={step.stage + index}>
-          <summary>
-            <span className="step-number">{String(index + 1).padStart(2, "0")}</span>
-            <span>{stageLabels[step.stage] ?? step.stage}</span>
-            <span className="step-count">{step.rows.length} 行结果</span>
-            <Icon name="down" size={15} />
-          </summary>
-          <div className="evidence-body">
-            <pre className="sql-code">{step.sql}</pre>
-            <SqlResultTable result={step} compact />
-          </div>
-        </details>
-      ))}
-      <div className="report-notes">
-        {report.warnings.map((w) => (
-          <p key={w}>
-            <Icon name="info" size={13} />
-            {w}
-          </p>
-        ))}
-      </div>
+      {report.evidence.map((step, index) => {
+        const key = `${step.stage}-${index}`;
+        return (
+          <details className="evidence-step" key={key}>
+            <summary>
+              <span className="step-number">{String(index + 1).padStart(2, "0")}</span>
+              <span>{stageLabels[step.stage] ?? step.stage}</span>
+              <span className="step-count">{step.rows.length} 行结果</span>
+              <Icon name="down" size={15} />
+            </summary>
+            <div className="evidence-body">
+              <div className="sql-code-wrap">
+                <button
+                  type="button"
+                  className="sql-copy-btn"
+                  onClick={() => void copySql(key, step.sql)}
+                >
+                  <Icon name={copiedStage === key ? "check" : "copy"} size={12} />
+                  {copiedStage === key ? "已复制" : "复制 SQL"}
+                </button>
+                <pre className="sql-code">{step.sql}</pre>
+              </div>
+              <SqlResultTable result={step} compact />
+            </div>
+          </details>
+        );
+      })}
+      {!!report.warnings.length && (
+        <div className="report-notes">
+          {report.warnings.map((w) => (
+            <p key={w}>
+              <Icon name="info" size={13} />
+              {w}
+            </p>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -268,14 +298,14 @@ export default function AttributionReportView({
   return (
     <div className={compact ? "attribution-view attribution-view--compact" : "attribution-view"}>
       {!compact && (
-        <div className="report-tabs" role="tablist" aria-label="报告内容">
+        <div className="report-tabs" role="tablist" aria-label="报告视图切换">
           <button
             role="tab"
             aria-selected={tab === "overview"}
             className={tab === "overview" ? "active" : ""}
             onClick={() => setTab("overview")}
           >
-            <Icon name="chart" size={16} />
+            <Icon name="chart" size={15} />
             归因概览
           </button>
           <button
@@ -284,7 +314,7 @@ export default function AttributionReportView({
             className={tab === "evidence" ? "active" : ""}
             onClick={() => setTab("evidence")}
           >
-            <Icon name="code" size={16} />
+            <Icon name="code" size={15} />
             查询证据 <span>{report.evidence.length}</span>
           </button>
         </div>
@@ -312,9 +342,9 @@ export default function AttributionReportView({
           {compact && (
             <details className="compact-evidence">
               <summary>
-                <Icon name="code" size={16} />
-                查看 {report.evidence.length} 步查询证据
-                <Icon name="down" size={15} />
+                <Icon name="code" size={15} />
+                展开查看 {report.evidence.length} 步只读查询证据
+                <Icon name="down" size={14} />
               </summary>
               <EvidencePanel report={report} />
             </details>
