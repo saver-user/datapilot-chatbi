@@ -44,20 +44,19 @@ export function ContributionChart({
         <span className="unit-label">变化额 / {unit}</span>
       </div>
       <div className="bar-chart">
-        {rows.map((row, index) => (
+        {rows.map((row) => (
           <div className="bar-row" key={row.name}>
             <div className="bar-label">
-              <span className="rank">{String(index + 1).padStart(2, "0")}</span>
               <strong>{row.name}</strong>
               <span className={row.delta < 0 ? "bar-value" : "bar-value positive"}>
-                {row.delta > 0 ? "+" : "−"}
+                {row.delta > 0 ? "+" : row.delta < 0 ? "−" : ""}
                 {money(Math.abs(row.delta))}
               </span>
             </div>
-            <div className="bar-track">
+            <div className="bar-track" aria-hidden="true">
               <span
                 className={row.delta < 0 ? "bar-fill bar-fill--negative" : "bar-fill bar-fill--positive"}
-                style={{ width: Math.max((Math.abs(row.delta) / max) * 100, 2) + "%" }}
+                style={{ width: (Math.abs(row.delta) / max) * 50 + "%" }}
               />
             </div>
             <div className="bar-caption">
@@ -106,7 +105,7 @@ export function SummaryMetrics({ report }: { report: Report }) {
           {report.change_pct === null
             ? "—"
             : (report.change_pct > 0 ? "+" : "") + report.change_pct.toFixed(2)}
-          <small>%</small>
+          {report.change_pct !== null && <small>%</small>}
         </div>
         <div className="metric-foot">
           {report.delta < 0 ? "较基期减少 " : "较基期增加 "}

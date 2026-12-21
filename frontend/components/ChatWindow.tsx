@@ -59,12 +59,12 @@ function promptsForWorkspace(ws: WorkspaceSummary, metrics: MetricDefinition[]):
 
 type View = "overview" | "chat" | "catalog" | "metrics" | "admin";
 
-const navGroups: { title: string; items: { id: View; label: string; icon: IconName; tag?: string }[] }[] = [
+const navGroups: { title: string; items: { id: View; label: string; icon: IconName }[] }[] = [
   {
     title: "分析工作台",
     items: [
       { id: "overview", label: "分析总览", icon: "grid" },
-      { id: "chat", label: "智能问数", icon: "chat", tag: "AI" },
+      { id: "chat", label: "智能问数", icon: "chat" },
     ],
   },
   {
@@ -164,20 +164,25 @@ export default function ChatWindow({
     if (activeWorkspaceId === "default") {
       setTables(initialTables);
       setMetrics(initialMetrics);
+      setCatalogLoading(false);
       return;
     }
     const controller = new AbortController();
     setCatalogLoading(true);
     fetchWorkspaceCatalog(activeWorkspaceId, controller.signal)
       .then((res) => {
+        if (controller.signal.aborted) return;
         setTables(res.tables);
         setMetrics(res.metrics);
       })
       .catch(() => {
+        if (controller.signal.aborted) return;
         setTables([]);
         setMetrics([]);
       })
-      .finally(() => setCatalogLoading(false));
+      .finally(() => {
+        if (!controller.signal.aborted) setCatalogLoading(false);
+      });
     return () => controller.abort();
   }, [activeWorkspaceId, initialTables, initialMetrics]);
 
@@ -440,6 +445,17 @@ export default function ChatWindow({
     admin: ["控制面管理", `管理「${activeWorkspace.name}」的多数据源、AST 强权限策略与 Golden SQL 飞轮`],
   };
   const subtitle = titles[view];
+  const assets = [
+    { label: "业务表", value: tables.length, icon: "database", target: "catalog", detail: "浏览数据目录" },
+    { label: "业务指标", value: metrics.length, icon: "book", target: "metrics", detail: "查看指标口径" },
+    {
+      label: "数据源",
+      value: activeWorkspace.datasource_count,
+      icon: "layers",
+      target: "admin",
+      detail: activeWorkspace.default_dialect.toUpperCase(),
+    },
+  ] as const;
 
   const normalizedFilter = filter.trim().toLowerCase();
   const visibleTables = tables.filter((t) =>
@@ -464,8 +480,7 @@ export default function ChatWindow({
               <BrandMark />
               <span className="brand-text">
                 <span className="brand-name">DataPilot</span>
-                <span className="brand-sub">ENTERPRISE BI</span>
-              </span>
+                </span>
             </a>
           </div>
 
@@ -505,14 +520,13 @@ export default function ChatWindow({
                     >
                       <Icon name={item.icon} size={17} />
                       <span>{item.label}</span>
-                      {item.tag && <span className="nav-tag">{item.tag}</span>}
                     </button>
                   ))}
                 </nav>
               </div>
             ))}
 
-            <div className="sidebar-context">
+            <div className="sidebar-context" hidden={!messages.length}>
               <div className="nav-caption">
                 当前会话 <span>{activeWorkspace.id}</span>
               </div>
@@ -531,7 +545,6 @@ export default function ChatWindow({
                     <span>{m.content}</span>
                   </button>
                 ))}
-              {!messages.length && <p className="no-history">暂无提问记录，发起新对话开始分析</p>}
             </div>
           </div>
 
@@ -560,7 +573,6 @@ export default function ChatWindow({
                 数据分析师
                 <small>DataPilot Enterprise</small>
               </div>
-              <span className="profile-version">v1.0</span>
             </div>
           </div>
         </aside>
@@ -598,7 +610,6 @@ export default function ChatWindow({
         <main className={"main-content main-content--" + view}>
           <div className="page-heading">
             <div>
-              <div className="eyebrow">WORKSPACE / {activeWorkspace.id.toUpperCase()}</div>
               <h1>{subtitle[0]}</h1>
               <p>{subtitle[1]}</p>
             </div>
@@ -638,207 +649,116 @@ export default function ChatWindow({
 
           {view === "overview" && (
             <>
-              <section className="hero-panel">
-                <div className="hero-copy">
-                  <span className="hero-kicker">
-                    <span className="hero-kicker-dot" />
-                    {activeWorkspace.name} · 智能归因与自助取数
-                  </span>
-                  <h2>从经营指标异动，直达可验证的数据证据链</h2>
-                  <p>
-                    {activeWorkspace.description ||
-                      "基于企业级统一语义层与只读 SQL 沙箱，支持自然语言查数、多维贡献拆解与权限行级隔离。"}
-                  </p>
-                  <div className="hero-cta-row">
-                    <button onClick={() => setView("chat")} className="button button--primary">
-                      <Icon name="chat" size={15} />
-                      开始智能问数
-                    </button>
-                    <button onClick={() => setView("catalog")} className="button">
-                      <Icon name="database" size={15} />
-                      浏览数据目录
-                    </button>
-                    <button onClick={() => setView("admin")} className="button button--quiet">
-                      <Icon name="shield" size={15} />
-                      数据源与权限配置
-                    </button>
-                  </div>
-                </div>
-
-                <div className="hero-metrics-grid" aria-label="当前工作空间核心资产指标">
-                  <div className="hero-stat-tile">
-                    <div className="hero-stat-top">
-                      <span>已建模业务表</span>
-                      <Icon name="database" size={15} />
-                    </div>
-                    <strong className="hero-stat-value">{tables.length}</strong>
-                    <span className="hero-stat-sub">只读语义层托管</span>
-                  </div>
-                  <div className="hero-stat-tile">
-                    <div className="hero-stat-top">
-                      <span>统一业务指标</span>
-                      <Icon name="book" size={15} />
-                    </div>
-                    <strong className="hero-stat-value">{metrics.length}</strong>
-                    <span className="hero-stat-sub">标准化口径定义</span>
-                  </div>
-                  <div className="hero-stat-tile">
-                    <div className="hero-stat-top">
-                      <span>只读数据源</span>
-                      <Icon name="layers" size={15} />
-                    </div>
-                    <strong className="hero-stat-value">{activeWorkspace.datasource_count}</strong>
-                    <span className="hero-stat-sub">方言：{activeWorkspace.default_dialect.toUpperCase()}</span>
-                  </div>
-                  <div className="hero-stat-tile">
-                    <div className="hero-stat-top">
-                      <span>安全治理</span>
-                      <Icon name="shield" size={15} />
-                    </div>
-                    <strong className="hero-stat-value hero-stat-value--sm">AST 强隔离</strong>
-                    <span className="hero-stat-sub">
-                      {activeWorkspace.strict_privacy_mode ? "零数据出境已启用" : "行级策略校验就绪"}
-                    </span>
-                  </div>
-                </div>
+              <section className="workspace-assets" aria-label="工作空间数据资产">
+                {assets.map((asset) => (
+                  <button
+                    className="asset-tile"
+                    key={asset.label}
+                    onClick={() => {
+                      setFilter("");
+                      setView(asset.target);
+                    }}
+                  >
+                    <span className="asset-tile-heading"><Icon name={asset.icon} size={17} />{asset.label}</span>
+                    <strong>{catalogLoading && asset.target !== "admin" ? "—" : asset.value}</strong>
+                    <span className="asset-tile-footer">{asset.detail}<Icon name="arrow" size={14} /></span>
+                  </button>
+                ))}
               </section>
 
-              {activeWorkspaceId === "default" ? (
-                <>
-                  <div className="overview-section-title">
-                    <div>
-                      <span className="eyebrow">FEATURED ATTRIBUTION</span>
-                      <h2>重点指标归因报告</h2>
-                      <p>基于样例库实时计算的多维贡献拆解、受控二跳下钻与关联业务线索。</p>
-                    </div>
-                    <span className="sample-label">
-                      <Icon name="database" size={14} />
-                      实时查询只读样例库
-                    </span>
-                  </div>
-                  <section className="featured-report">
-                    <div className="report-heading">
-                      <div className="report-heading-title">
-                        <span className="report-icon">
-                          <Icon name="target" size={20} />
-                        </span>
-                        <div>
-                          <h3>华东地区 GMV 环比下降归因分析</h3>
-                          <p>
-                            <Icon name="calendar" size={13} />
-                            2026 年 10 月 <span>对比 2026 年 9 月</span>
-                            <b>分析范围：华东地区</b>
-                          </p>
+              <div className="overview-layout">
+                <div className="overview-analysis">
+                  {activeWorkspaceId === "default" ? (
+                    <section className="featured-report">
+                      <div className="report-heading">
+                        <div className="report-heading-title">
+                          <span className="report-icon">
+                            <Icon name="target" size={20} />
+                          </span>
+                          <div>
+                            <h3>华东地区 GMV 环比下降归因分析</h3>
+                            <p>
+                              <Icon name="calendar" size={13} />
+                              2026 年 10 月 <span>对比 2026 年 9 月</span>
+                              <b>只读样例库</b>
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                      <span
-                        className={
-                          sampleError
-                            ? "pill pill--red"
-                            : sampleLoading
-                              ? "pill"
-                              : "pill pill--green"
-                        }
-                      >
                         <span
+                          role="status"
                           className={
                             sampleError
-                              ? "status-dot status-dot--danger"
+                              ? "pill pill--red"
                               : sampleLoading
-                                ? "status-dot status-dot--muted"
-                                : "status-dot"
+                                ? "pill"
+                                : "pill pill--green"
                           }
-                        />
-                        {sampleLoading ? "正在分析" : sampleError ? "需要重试" : "已完成校验"}
-                      </span>
-                    </div>
-                    {sampleLoading ? (
-                      <div className="report-skeleton" role="status">
-                        <div className="skeleton-metrics">
-                          <i />
-                          <i />
-                          <i />
-                        </div>
-                        <div className="skeleton-chart" />
-                        <p>正在连接只读数据源，核对指标金额并整理归因证据…</p>
-                      </div>
-                    ) : sampleError ? (
-                      <div className="sample-error">
-                        <Icon name="info" size={24} />
-                        <h3>暂时无法读取分析结果</h3>
-                        <p>{sampleError}</p>
-                        <button className="button button--primary" onClick={() => setRefreshKey((v) => v + 1)}>
-                          重新连接
-                        </button>
-                      </div>
-                    ) : (
-                      sample && <AttributionReportView report={sample} />
-                    )}
-                  </section>
-                </>
-              ) : (
-                <section className="ws-overview-card">
-                  <div className="section-heading">
-                    <div>
-                      <h3>{activeWorkspace.name} · 业务域隔离状态</h3>
-                      <p>
-                        当前工作空间已独立配置语义层、只读数据源、AST 行级权限策略与 Golden SQL 知识库，可在「控制面管理」接入生产{" "}
-                        {activeWorkspace.default_dialect.toUpperCase()} 数据库。
-                      </p>
-                    </div>
-                    <span className={activeWorkspace.strict_privacy_mode ? "pill pill--amber" : "pill pill--blue"}>
-                      {activeWorkspace.strict_privacy_mode ? "零数据出境已启用" : "标准分析模式"}
-                    </span>
-                  </div>
-                  <div className="ws-overview-stats">
-                    <div>
-                      <strong>{tables.length}</strong>
-                      <span>已建模业务表</span>
-                    </div>
-                    <div>
-                      <strong>{metrics.length}</strong>
-                      <span>统一业务指标</span>
-                    </div>
-                    <div>
-                      <strong>{activeWorkspace.default_dialect.toUpperCase()}</strong>
-                      <span>默认 SQL 方言</span>
-                    </div>
-                    <div>
-                      <strong>{activeWorkspace.datasource_count}</strong>
-                      <span>已挂载只读数据源</span>
-                    </div>
-                  </div>
-                </section>
-              )}
-
-              <section className="prompt-section">
-                <div className="section-heading">
-                  <div>
-                    <h3>推荐分析场景</h3>
-                    <p>点击以下任意问题，立即进入「{activeWorkspace.name}」智能问数工作台执行分析</p>
-                  </div>
-                </div>
-                <div className="prompt-grid">
-                  {activePrompts.map((p) => (
-                    <button
-                      className="prompt-card"
-                      key={p.label}
-                      onClick={() => handleSend(p.text)}
-                      disabled={isSending}
-                    >
-                      <div className="prompt-card-top">
-                        <span className="prompt-icon">
-                          <Icon name={p.icon} size={17} />
+                        >
+                          <span
+                            className={
+                              sampleError
+                                ? "status-dot status-dot--danger"
+                                : sampleLoading
+                                  ? "status-dot status-dot--muted"
+                                  : "status-dot"
+                            }
+                          />
+                          {sampleLoading ? "正在分析" : sampleError ? "需要重试" : "已完成校验"}
                         </span>
-                        <span className="prompt-tag">{p.tag}</span>
                       </div>
-                      <h4>{p.label}</h4>
-                      <p>{p.text}</p>
-                      <Icon name="upRight" size={16} className="prompt-arrow" />
-                    </button>
-                  ))}
+                      {sampleLoading ? (
+                        <div className="report-skeleton" role="status">
+                          <div className="skeleton-metrics">
+                            <i />
+                            <i />
+                            <i />
+                          </div>
+                          <div className="skeleton-chart" />
+                          <p>正在连接只读数据源，核对指标金额并整理归因证据…</p>
+                        </div>
+                      ) : sampleError ? (
+                        <div className="sample-error">
+                          <Icon name="info" size={24} />
+                          <h3>暂时无法读取分析结果</h3>
+                          <p>{sampleError}</p>
+                          <button className="button button--primary" onClick={() => setRefreshKey((v) => v + 1)}>
+                            重新连接
+                          </button>
+                        </div>
+                      ) : (
+                        sample && <AttributionReportView report={sample} />
+                      )}
+                    </section>
+                  ) : (
+                    <section className="ws-overview-card">
+                      <div className="section-heading">
+                        <div>
+                          <h3>{activeWorkspace.name} · 业务域隔离状态</h3>
+                          <p>选择推荐问题，或打开智能问数开始分析。</p>
+                        </div>
+                        <span className={activeWorkspace.strict_privacy_mode ? "pill pill--amber" : "pill pill--blue"}>
+                          {activeWorkspace.strict_privacy_mode ? "零数据出境已启用" : "标准分析模式"}
+                        </span>
+                      </div>
+                    </section>
+                  )}
                 </div>
-              </section>
+                <aside className="overview-prompts" aria-labelledby="overview-prompts-heading">
+                  <h2 id="overview-prompts-heading">开始分析</h2>
+                  <div className="overview-prompt-list">
+                    {activePrompts.map((prompt) => (
+                      <button key={prompt.label} onClick={() => handleSend(prompt.text)} disabled={isSending}>
+                        <span className="overview-prompt-icon"><Icon name={prompt.icon} size={16} /></span>
+                        <span><strong>{prompt.tag}</strong><small>{prompt.text}</small></span>
+                        <Icon name="upRight" size={15} />
+                      </button>
+                    ))}
+                  </div>
+                  <button className="button button--primary overview-chat-button" onClick={() => setView("chat")}>
+                    <Icon name="chat" size={16} />打开智能问数
+                  </button>
+                </aside>
+              </div>
             </>
           )}
 
